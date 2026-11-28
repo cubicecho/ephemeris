@@ -4,9 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { AppLayout } from '@/components/app-shell/app-layout';
 import { useThemePreference } from '@/components/ui/theme-preference';
+import { useToday } from '@/components/ui/today';
 import { apolloClient } from '@/lib/apollo';
 import { getToken } from '@/lib/auth';
-import { todayIso } from '@/lib/date';
 import type { SlotNode } from '@/lib/utils';
 import { JournalRoute } from '@/routes/journal';
 import { LoginPage } from '@/routes/login';
@@ -25,6 +25,16 @@ function RequireAuth({ contentSlot }: { contentSlot: SlotNode }) {
     return <Navigate to="/login" replace />;
   }
   return <AppLayout contentSlot={contentSlot} />;
+}
+
+/**
+ * `/` is only ever a way in, to today's page. Read where it renders rather than once
+ * when this file loads: a tab left open overnight, or a sign-in the next morning
+ * (the login page sends you to `/`), lands on the new day and not the one the tab
+ * was opened on. A day you are already on stays put — only this redirect follows the clock.
+ */
+function TodayRedirect() {
+  return <Navigate to={`/${useToday()}`} replace />;
 }
 
 /**
@@ -61,7 +71,7 @@ createRoot(rootElement).render(
           <Route path="/login" element={<LoginPage />} />
           <Route path="/auth/verify" element={<VerifyPage />} />
           <Route path="/auth/sso" element={<SsoPage />} />
-          <Route path="/" element={<Navigate to={`/${todayIso()}`} replace />} />
+          <Route path="/" element={<TodayRedirect />} />
           <Route path="/:date" element={<RequireAuth contentSlot={<JournalRoute />} />} />
         </Routes>
       </BrowserRouter>

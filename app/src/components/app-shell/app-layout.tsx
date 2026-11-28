@@ -8,9 +8,9 @@ import { SidebarLayout } from '@/components/split-layout';
 import { Button } from '@/components/ui/button';
 import { LogOut } from '@/components/ui/icons';
 import { ThemePicker } from '@/components/ui/theme-picker';
+import { useToday } from '@/components/ui/today';
 import { BookOpen, CalendarDays } from '@/lib/app-icons';
 import { clearToken } from '@/lib/auth';
-import { todayIso } from '@/lib/date';
 import type { SlotNode } from '@/lib/utils';
 
 export const SignOut = graphql(`
@@ -61,7 +61,7 @@ interface AppLayoutProps {
  * in the sidebar.
  */
 export function AppLayout({ contentSlot }: AppLayoutProps) {
-  const today = todayIso();
+  const today = useToday();
   const signOut = useSignOut();
   const { data } = useRecentEntries();
 

@@ -43,7 +43,7 @@ ephemeris/
 │       │   ├── sso/         # sign-in-options (the login page's first query), sso-sign-in, pair-sso-form
 │       │   └── *.tsx        # cubeui shells (SidebarLayout, PageLayout, CardLayout, LoadState, app-form, …)
 │       ├── routes/          # login, verify (a magic link lands), sso (an OIDC sign-in lands), journal (the one page)
-│       ├── lib/             # apollo, auth, query, date, mood, cn()
+│       ├── lib/             # apollo, auth, query, day + date, mood, cn()
 │       ├── testing/         # story-mocks: the mocked server answers stories share
 │       └── main.tsx         # Providers + the router
 ├── server/                  # GraphQL API (port 3005)
@@ -162,9 +162,14 @@ the test to make it pass. A table that is never served goes in `AUTH_TABLES` or
 **A journal day is a calendar day, not an instant.** `entryDate` is a Postgres
 `date` in `{ mode: 'string' }`, so it crosses the wire as `YYYY-MM-DD` in both
 directions and is never converted to a timestamp. On the client, every date goes
-through `app/src/lib/date.ts`, which works in local calendar parts only — because
-`new Date('2026-09-15')` parses as **UTC** midnight, which is the 14th for anyone
-west of Greenwich, and that bug shows up as "yesterday's entry is today's".
+through cubeui's `app/src/lib/day.ts` (`today`, `parseDay`, `addDays`, `formatDay`),
+which reads today in the browser's zone and never turns a day into an instant —
+because `new Date('2026-09-15')` parses as **UTC** midnight, which is the 14th for
+anyone west of Greenwich, and that bug shows up as "yesterday's entry is today's".
+`app/src/lib/date.ts` keeps only the page title's wording (`dayTitle`). A screen that
+stays open reads today with `useToday()`, which moves on at midnight; the page stays
+on the day in its URL, and only `/`'s redirect follows the clock. `vitest.config.ts`
+pins `TZ` west of Greenwich so the date tests mean something.
 `codegen.ts` maps the `Date` scalar to `string` for the same reason.
 
 **The mood scale lives in three places and is 1–5 in all of them.** The check
@@ -344,7 +349,7 @@ there by `app/codegen.ts` and imported `?raw` — so a query the schema no longe
 allows fails the story, and `journalServer()` keeps what is saved. `mocks` is
 Apollo's `MockedProvider`, for a story whose subject is the request or its
 failure; a request it was not told about fails it. Dates in a story are counted back
-from `todayIso()` (`testing/story-mocks.ts`), never written out, so "Today" is
+from `today()` (`testing/story-mocks.ts`), never written out, so "Today" is
 true whenever it runs. The default viewport is a phone; a story that needs the
 sidebar sets `globals: DESKTOP`. A package the stories import and Vite has not
 pre-bundled goes in `PREBUNDLED` in the stories config, or a cold cache reloads

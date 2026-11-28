@@ -2,11 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Route, Routes } from 'react-router';
 import { expect, userEvent, within } from 'storybook/test';
 import { JournalDay } from '@/components/entries/entry-form';
-import { shiftDays, todayIso } from '@/lib/date';
+import { addDays, today } from '@/lib/day';
 import { entryRow, journalServer, recentDaysMock } from '@/testing/story-mocks';
 import { JournalRoute } from './journal.tsx';
 
-const TODAY = todayIso();
+const TODAY = today();
 const LAST_WEEK = entryRow(6, 'Rain all day. Stayed in and read.', 2);
 
 const meta = {
@@ -31,10 +31,7 @@ export const WritingToday: Story = {
     await expect(canvas.getByRole('heading', { level: 1, name: 'Today' })).toBeVisible();
     // A journal has nothing to say about tomorrow.
     await expect(canvas.getByRole('button', { name: 'Next day' })).toHaveAttribute('aria-disabled', 'true');
-    await expect(canvas.getByRole('link', { name: 'Previous day' })).toHaveAttribute(
-      'href',
-      `/${shiftDays(TODAY, -1)}`,
-    );
+    await expect(canvas.getByRole('link', { name: 'Previous day' })).toHaveAttribute('href', `/${addDays(TODAY, -1)}`);
 
     await userEvent.type(await canvas.findByRole('textbox', { name: 'How the day went' }), 'A quiet one.');
     await userEvent.click(canvas.getByRole('radio', { name: 'Good' }));
@@ -61,7 +58,7 @@ export const AnEarlierDay: Story = {
     await expect(canvas.getByRole('link', { name: 'Back to today' })).toHaveAttribute('href', `/${TODAY}`);
     await expect(canvas.getByRole('link', { name: 'Next day' })).toHaveAttribute(
       'href',
-      `/${shiftDays(LAST_WEEK.entryDate, 1)}`,
+      `/${addDays(LAST_WEEK.entryDate, 1)}`,
     );
   },
 };

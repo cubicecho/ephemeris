@@ -9,7 +9,8 @@ import { LoadState } from '@/components/load-state';
 import { MoodDot } from '@/components/mood/mood-scale';
 import { SidebarSection } from '@/components/sidebar';
 import { BookOpen } from '@/lib/app-icons';
-import { formatDay, formatFullDate } from '@/lib/date';
+import { dayTitle } from '@/lib/date';
+import { formatDay } from '@/lib/day';
 import { moodLabel } from '@/lib/mood';
 import { queryLike } from '@/lib/query';
 import { cn } from '@/lib/utils';
@@ -87,7 +88,7 @@ export function RecentDaysSection({ today }: { today: string }) {
           <SidebarLink
             key={entry.id}
             to={`/${entry.entryDate}`}
-            label={entry.entryDate === today ? 'Today' : formatDay(entry.entryDate)}
+            label={dayTitle(entry.entryDate, today)}
             status={mood ? { label: mood, iconSlot: <MoodDot mood={entry.mood} wording="none" /> } : undefined}
           />
         );
@@ -131,7 +132,7 @@ export function RecentDaysList({ className }: { className?: string }) {
             key={entry.id}
             className="rounded-lg border border-foreground/10 bg-secondary"
             linkSlot={<NavLink to={`/${entry.entryDate}`} />}
-            title={formatFullDate(entry.entryDate)}
+            title={formatDay(entry.entryDate, 'long')}
             description={entry.body.trim() || 'No words that day.'}
             meta={<MoodDot mood={entry.mood} wording="printed" />}
           />

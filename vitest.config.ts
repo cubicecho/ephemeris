@@ -19,7 +19,9 @@ export default defineConfig({
     exclude: ['**/node_modules/**', '**/dist/**'],
     // A test that forgets to build its own throwaway database gets an empty URL
     // and fails loudly, rather than quietly writing to the developer's Postgres.
-    env: { DATABASE_URL: '' },
+    // TZ: a fixed zone west of Greenwich, so a date test passes because the day
+    // maths is right and not because the runner happens to sit on UTC.
+    env: { DATABASE_URL: '', TZ: 'America/Los_Angeles' },
     projects: [
       {
         extends: true,

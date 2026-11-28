@@ -1,9 +1,9 @@
 import { gql } from '@apollo/client';
 import type { MockLink } from '@apollo/client/testing';
 import { MockedProvider } from '@apollo/client/testing/react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JournalDay } from '@/components/entries/entry-form';
 import { RECENT_LIMIT, RecentEntries } from '@/components/entries/recent-days';
 import { JournalRoute } from '@/routes/journal';
@@ -99,5 +99,31 @@ describe('JournalRoute', () => {
     expect(await screen.findByText('Failed to fetch')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'How the day went' })).toHaveValue('A day.');
     expect(screen.getByRole('button', { name: 'Save entry' })).toBeEnabled();
+  });
+
+  it('stays on its day across midnight, and says it is no longer today', async () => {
+    // Local times, in the zone vitest.config.ts pins.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date(2026, 8, 15, 23, 59));
+    try {
+      renderDay({ result: { data: { entry: null } } });
+      expect(await screen.findByRole('heading', { level: 1, name: 'Today' })).toBeInTheDocument();
+      const editor = await screen.findByRole('textbox', { name: 'How the day went' });
+      expect(screen.queryByRole('link', { name: 'Back to today' })).not.toBeInTheDocument();
+
+      vi.setSystemTime(new Date(2026, 8, 16, 0, 1));
+      // The tab coming back to the front is one of the moments useToday reads the clock again.
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      // Same day, same editor: midnight never moves a page someone is writing on.
+      expect(await screen.findByRole('heading', { level: 1, name: 'Yesterday' })).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'How the day went' })).toBe(editor);
+      expect(screen.getByRole('link', { name: 'Back to today' })).toHaveAttribute('href', '/2026-09-16');
+      expect(screen.getByRole('link', { name: 'Next day' })).toHaveAttribute('href', '/2026-09-16');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

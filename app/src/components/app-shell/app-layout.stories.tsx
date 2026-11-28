@@ -2,14 +2,14 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Route, Routes } from 'react-router';
 import { expect, userEvent, within } from 'storybook/test';
 import { getToken, setToken } from '@/lib/auth';
-import { todayIso } from '@/lib/date';
+import { today } from '@/lib/day';
 import { DESKTOP, journalServer, SOME_DAYS } from '@/testing/story-mocks';
 import { AppLayout } from './app-layout.tsx';
 
 const meta = {
   component: AppLayout,
   args: { contentSlot: <p className="p-6">The page.</p> },
-  parameters: { apolloClient: { resolvers: journalServer(SOME_DAYS) }, route: `/${todayIso()}` },
+  parameters: { apolloClient: { resolvers: journalServer(SOME_DAYS) }, route: `/${today()}` },
 } satisfies Meta<typeof AppLayout>;
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -21,7 +21,7 @@ export const WithASidebar: Story = {
     const sidebar = within(canvas.getByRole('complementary'));
 
     await expect(canvas.getByText('The page.')).toBeVisible();
-    await expect(sidebar.getByRole('link', { name: 'Today' })).toHaveAttribute('href', `/${todayIso()}`);
+    await expect(sidebar.getByRole('link', { name: 'Today' })).toHaveAttribute('href', `/${today()}`);
     await expect(sidebar.getByRole('radiogroup', { name: 'Theme' })).toBeVisible();
     await expect(sidebar.getByRole('button', { name: 'Sign out' })).toBeVisible();
     const days = within(sidebar.getByRole('navigation', { name: 'Recent days' }));
