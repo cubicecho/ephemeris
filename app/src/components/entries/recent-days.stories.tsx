@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
-import { todayIso } from '@/lib/date';
+import { today } from '@/lib/day';
 import { DESKTOP, journalServer, recentDaysFailure, SOME_DAYS } from '@/testing/story-mocks';
 import { RecentDaysList, RecentDaysSection } from './recent-days.tsx';
 
@@ -56,7 +56,7 @@ export const DaysInTheSidebar: Story = {
   parameters: { apolloClient: { resolvers: journalServer(SOME_DAYS) } },
   render: () => (
     <div className="w-64 p-2">
-      <RecentDaysSection today={todayIso()} />
+      <RecentDaysSection today={today()} />
     </div>
   ),
   play: async ({ canvasElement }) => {

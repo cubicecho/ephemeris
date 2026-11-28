@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, within } from 'storybook/test';
-import { todayIso } from '@/lib/date';
+import { today } from '@/lib/day';
 import { EntryForm, SaveEntry } from './entry-form.tsx';
 
 const meta = {
   component: EntryForm,
-  args: { date: todayIso(), entry: null },
+  args: { date: today(), entry: null },
   render: (args) => (
     <div className="max-w-2xl p-4">
       <EntryForm {...args} />
@@ -53,7 +53,7 @@ export const SaveFails: Story = {
     apolloClient: {
       mocks: [
         {
-          request: { query: SaveEntry, variables: { date: todayIso(), body: 'A quiet one.', mood: null } },
+          request: { query: SaveEntry, variables: { date: today(), body: 'A quiet one.', mood: null } },
           error: new Error('Failed to fetch'),
         },
       ],

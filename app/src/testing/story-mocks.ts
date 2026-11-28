@@ -2,7 +2,7 @@ import type { MockLink } from '@apollo/client/testing';
 import type { types } from 'graphql-mocks';
 import type { RecentEntriesQuery } from '@/__generated__/graphql';
 import { RECENT_LIMIT, RecentEntries } from '@/components/entries/recent-days';
-import { shiftDays, todayIso } from '@/lib/date';
+import { addDays, today } from '@/lib/day';
 
 /** One day as the server returns it. */
 export type EntryRow = RecentEntriesQuery['entries'][number];
@@ -19,7 +19,7 @@ export const DESKTOP = { viewport: { value: 'desktop', isRotated: false } };
  * @returns The row, with an id made from its date.
  */
 export function entryRow(daysAgo: number, body: string, mood: number | null): EntryRow {
-  const entryDate = shiftDays(todayIso(), -daysAgo);
+  const entryDate = addDays(today(), -daysAgo);
   return { __typename: 'Entry', id: `entry-${entryDate}`, entryDate, body, mood };
 }
 

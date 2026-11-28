@@ -6,9 +6,10 @@ import { RECENT_LIMIT, RecentDaysList } from '@/components/entries/recent-days';
 import { LoadError } from '@/components/load-state';
 import { PageLayout } from '@/components/page-layout';
 import { Section } from '@/components/section';
-import { Button } from '@/components/ui/button';
-import { ChevronLeft, ChevronRight } from '@/components/ui/icons';
-import { formatDay, formatFullDate, isValidIsoDate, shiftDays, todayIso } from '@/lib/date';
+import { PeriodStepper } from '@/components/ui/period-stepper';
+import { useToday } from '@/components/ui/today';
+import { dayTitle } from '@/lib/date';
+import { addDays, formatDay, parseDay } from '@/lib/day';
 
 /**
  * The route for one day, `/:date`.
@@ -17,13 +18,14 @@ import { formatDay, formatFullDate, isValidIsoDate, shiftDays, todayIso } from '
  * day's words across.
  */
 export function JournalRoute() {
-  const { date } = useParams();
-  const today = todayIso();
+  const date = parseDay(useParams().date);
+  // Kept current across midnight: the page stays on its own day, but "Today",
+  // "not today" and whether › may step on all follow the clock.
+  const today = useToday();
 
   // A hand-typed or stale URL lands on today rather than on an error: there is
   // nothing to be wrong about, and every date has an entry waiting to be written.
-  const isUnknownDay = isValidIsoDate(date) === false;
-  if (isUnknownDay) {
+  if (date === undefined) {
     return <Navigate to={`/${today}`} replace />;
   }
 
@@ -55,41 +57,21 @@ function JournalDayPage({ date, today }: { date: string; today: string }) {
     <PageLayout
       // A journal page is a column of prose, not a dashboard: the narrow measure.
       width="prose"
-      title={formatDay(date)}
-      description={date === today ? formatFullDate(date) : `${formatFullDate(date)} · not today`}
+      title={dayTitle(date, today)}
+      description={date === today ? formatDay(date, 'long') : `${formatDay(date, 'long')} · not today`}
       actionSlot={
-        <>
-          <Button
-            aria-label="Previous day"
-            variant="outline"
-            size="icon-sm"
-            iconSlot={<ChevronLeft />}
-            linkSlot={<Link to={`/${shiftDays(date, -1)}`} />}
-          />
-          {date >= today ? (
-            // A journal has nothing to say about tomorrow, so there is no link
-            // to it at all — a disabled anchor is still an anchor.
-            <Button
-              aria-label="Next day"
-              variant="outline"
-              size="icon-sm"
-              iconSlot={<ChevronRight />}
-              disabled
-              hint="Tomorrow has not happened yet"
-            />
-          ) : (
-            <Button
-              aria-label="Next day"
-              variant="outline"
-              size="icon-sm"
-              iconSlot={<ChevronRight />}
-              linkSlot={<Link to={`/${shiftDays(date, 1)}`} />}
-            />
-          )}
-          {date !== today && (
-            <Button variant="outline" size="sm" content="Back to today" linkSlot={<Link to={`/${today}`} />} />
-          )}
-        </>
+        <PeriodStepper
+          previousLabel="Previous day"
+          nextLabel="Next day"
+          previousLinkSlot={<Link to={`/${addDays(date, -1)}`} />}
+          nextLinkSlot={<Link to={`/${addDays(date, 1)}`} />}
+          // A journal has nothing to say about tomorrow, so there is no link to it at all.
+          canGoNext={date < today}
+          nextHint="Tomorrow has not happened yet"
+          isCurrent={date === today}
+          todayLinkSlot={<Link to={`/${today}`} />}
+          todayLabel="Back to today"
+        />
       }
       contentSlot={
         <div className="flex flex-col gap-6">

@@ -14,7 +14,7 @@ const DAYS = [
 
 /**
  * The day the fixtures are written against. `AppLayout` reads the clock itself —
- * `todayIso()`, not a prop — so the sidebar's "Today" link and the row that says
+ * `useToday()`, not a prop — so the sidebar's "Today" link and the row that says
  * "Today" rather than a date both depend on it, and a test that only set the
  * route was a test that passed on the 15th of September 2026 and never again.
  */
