@@ -1,6 +1,5 @@
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { fixedAuthHost } from '../../auth/auth-host.ts';
 import { OPERATION_LIMIT_DEFAULTS } from '../../core/defaults.ts';
 import { ErrorCode } from '../../core/errors.ts';
 import { HttpStatus } from '../../core/wire.ts';
@@ -76,7 +75,7 @@ describe('the HTTP app', () => {
 
   beforeAll(async () => {
     const db = await createTestDb();
-    const app = await createApp({ db, authHost: fixedAuthHost(createTestAuth(db).auth) });
+    const app = createApp({ db, auth: createTestAuth(db).auth });
     server = await new Promise<Server>((resolve) => {
       const listening = app.listen(0, LOOPBACK, () => resolve(listening));
     });

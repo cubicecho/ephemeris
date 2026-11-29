@@ -23,10 +23,16 @@ import { AuthFlow, throttle } from './throttle.ts';
 export const BETTER_AUTH_OPERATIONS = [
   'signInMagicLink',
   'magicLinkVerify',
-  'verifyOneTimeToken',
+  'verifyOidcSignIn',
   'getSession',
   'signOut',
 ];
+
+/**
+ * Fields served under another name than their endpoint's. The pairing plugin's `verifyOidcSignIn` keeps the name the
+ * app's /auth/sso page has always called, from when the hand-off was better-auth's one-time-token plugin.
+ */
+const FIELD_NAMES: Readonly<Record<string, string>> = { verifyOidcSignIn: 'verifyOneTimeToken' };
 
 /** How an account made by a sign-in with no link is labelled in better-auth's hooks. */
 const LOCAL_NET_METHOD = 'secure-local-net';
@@ -154,15 +160,14 @@ const magicLinkVerify: OperationOptions<Context> = {
 };
 
 /**
- * The last leg of an OIDC sign-in: the app's /auth/sso screen spends the one-time token http/sso.ts put on its URL.
- * Answers with the session's bearer token and user rather than better-auth's whole session row.
+ * The last leg of an OIDC sign-in: the app's /auth/sso screen spends the one-time token the pairing plugin put on its
+ * URL. Answers with the session's bearer token and user.
  */
 const verifyOneTimeToken: OperationOptions<Context> = {
   result: () => SESSION_RESULT,
-  around: async (call, next) => {
+  around: (call, next) => {
     throttle(call.context, AuthFlow.VerifyOneTimeToken);
-    const result = (await refusedAs(next, BAD_SSO_TOKEN)) as { session: { token: string }; user: { id: string } };
-    return { token: result.session.token, userId: result.user.id };
+    return refusedAs(next, BAD_SSO_TOKEN);
   },
 };
 
@@ -187,14 +192,15 @@ const signOut: OperationOptions<Context> = {
  * @returns The schema with them.
  */
 export function applyBetterAuthExtension(schema: GraphQLSchema, db: DB): GraphQLSchema {
-  // Described from an instance with no OIDC provider, whose discovery document describing would fetch, so the SDL
-  // and the app's generated types do not change with the environment. A request's own instance is what is called.
-  const describing = createAuth(db, { oidc: null, sendMagicLink: async () => {} });
+  // Built only to describe the fields, also at codegen, so it leaves the environment's provider out entirely: it
+  // never touches that row, and building it reads nothing. A request's own instance is what is called.
+  const describing = createAuth(db, { sendMagicLink: async () => {} });
   const built = betterAuthGraphQL<Context>(describing, {
     include: BETTER_AUTH_OPERATIONS,
+    fieldName: (operation) => FIELD_NAMES[operation.name] ?? operation.name,
     auth: (context) => context.auth,
     headers: (context) => context.headers,
-    operations: { signInMagicLink, magicLinkVerify, verifyOneTimeToken, signOut },
+    operations: { signInMagicLink, magicLinkVerify, verifyOidcSignIn: verifyOneTimeToken, signOut },
   });
   return applyBetterAuthGraphQL(schema, built);
 }

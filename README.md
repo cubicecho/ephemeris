@@ -70,9 +70,9 @@ only the ones this instance offers:
   server's log. `EXPOSE_MAGIC_LINK=true` (the default outside production) also
   hands it back to the login page, which is how a single-user instance signs in
   without reading the log.
-- **An OpenID Connect provider.** A *Sign in with …* button that goes to the
-  provider and comes back signed in. The account is matched by the address the
-  provider vouches for, so an existing account keeps its days.
+- **OpenID Connect providers.** A *Sign in with …* button for each, that goes to
+  the provider and comes back signed in. The account is matched by the address
+  the provider vouches for, so an existing account keeps its days.
 - **The address alone**, under `SECURE_LOCAL_NET=true` (or the narrower
   `AUTH_MAGIC_LINK=false`), on a network with nothing hostile on it.
 
@@ -83,17 +83,29 @@ login page offers **Set up sign-in with a provider**: paste the setup URL your
 provider's admin made for Ephemeris (`<issuer>#setup=<token>&name=<name>`; heautou
 generates one). Ephemeris registers itself with the provider by Dynamic Client
 Registration (RFC 7591), keeps the client it gets back in Postgres, and the
-button appears without a restart.
+button appears at once. Up to five providers can be paired side by side.
 
-Anyone may pair while there are no accounts, so whoever installs it can set
-sign-in up first. The first account to sign in becomes the instance's admin, and
-after that only the admin may pair or disconnect a provider (`pairSso` /
-`unpairSso`). Disconnecting deletes the client at the provider (RFC 7592).
+The login page can pair only within 15 minutes of the server starting, while
+nobody has an account, so a stranger who finds an unclaimed instance later
+cannot point its sign-in at a provider of their own. Past that, restart the
+server to open the window again, or sign in by link (it is in the server log)
+and pair from **Settings**. The first account to sign in becomes the instance's
+admin, and after that only the admin may pair or unpair a provider, from
+Settings, at any time. Unpairing deletes the client at the provider (RFC 7592).
 
-The other way is the environment: `OIDC_ISSUER` and `OIDC_CLIENT_ID` (and
-`OIDC_CLIENT_SECRET` for a confidential client) pin the provider, which then wins
-over any pairing and cannot be changed from the app. Register the redirect URI
-the server prints at boot with the provider: `<SERVER_URL>/api/auth/callback/oidc`.
+The other way is the environment: `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET` set a provider that is one more button beside any paired,
+and is changed only there. Register Ephemeris at the provider as a confidential
+client, with the redirect URI the server prints at boot:
+`<SERVER_URL>/api/auth/sso/callback/oidc`.
+
+**Upgrading with `OIDC_ISSUER` set from a release that signed in through better-auth's generic OAuth plugin:** the redirect URI moved from
+`/api/auth/callback/oidc` to `/api/auth/sso/callback/oidc`. Register the new one
+at your provider, or sign-in through it fails with a redirect URI mismatch. A
+client secret is now required: public clients (PKCE alone) are not supported,
+and the server refuses to start with `OIDC_ISSUER` but no `OIDC_CLIENT_SECRET`.
+A provider paired from the app is moved to the new redirect URI at the first
+boot (RFC 7592); one whose provider refuses that has to be paired again.
 
 Upgrading from a release before better-auth signs everyone out once: the old
 sessions were signed tokens, and there is no table they could be carried into.
@@ -114,8 +126,8 @@ admin.
 | `AUTH_MAGIC_LINK` | `true` | The narrower spelling of the same thing: `false` turns the link off and leaves everything else alone. |
 | `EXPOSE_MAGIC_LINK` | dev only | Return the magic link in the API response so the login page can show it. |
 | `I_KNOW_SECURE_LOCAL_NET_IS_PUBLIC` | `false` | `SECURE_LOCAL_NET` (or `AUTH_MAGIC_LINK=false`) with an `APP_URL` that is not a private address stops the boot; `true` says that is on purpose. |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | — | Pin an OpenID Connect provider. Both or neither. Unset, a provider can be [paired from the login page](#pairing-a-provider). |
-| `OIDC_CLIENT_SECRET` | — | The client's secret. Unset, it is a public client and PKCE carries it. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID` | — | Set an OpenID Connect provider, beside any [paired from the app](#pairing-a-provider). Both or neither. Its redirect URI is `<SERVER_URL>/api/auth/sso/callback/oidc`. |
+| `OIDC_CLIENT_SECRET` | — | The client's secret. **Required** with `OIDC_ISSUER`: public clients are not supported. |
 | `OIDC_CLIENT_AUTH` | `client_secret_basic` | How the secret is sent: `client_secret_basic` or `client_secret_post`. |
 | `OIDC_NAME` | `SSO` | What the login page's button calls the provider. |
 | `TRUST_PROXY` | `false` | The proxies in front that may set `X-Forwarded-For`: `1` for one reverse proxy, or `loopback`, `uniquelocal`, or a list of addresses. The sign-in throttle counts by client address. |

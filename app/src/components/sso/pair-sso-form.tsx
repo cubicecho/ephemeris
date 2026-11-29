@@ -1,47 +1,55 @@
 import { useMutation } from '@apollo/client/react';
 import { graphql } from '@/__generated__';
 import { InputField, useAppForm } from '@/components/app-form';
+import { SSO_QUERIES, UNNAMED_PROVIDER } from '@/components/sso/sso-setup';
 import { Alert } from '@/components/ui/alert';
 
 export const PairSso = graphql(`
   mutation PairSso($setupUrl: String!) {
     pairSso(setupUrl: $setupUrl) {
-      source
-      name
       canPair
+      providers {
+        providerId
+        name
+      }
     }
   }
 `);
 
 const FORM_ID = 'pair-sso';
-/** What a provider with no name of its own is called. Matches the server's default. */
-const UNNAMED = 'SSO';
+
+/** What the paste field says to whoever is about to add a provider. */
+const PAIRING_HINT =
+  "Your provider's admin makes this for Ephemeris. It works once, and only for a short while. Anyone the provider " +
+  'vouches for can sign in as their address here.';
 
 interface PairSsoFormProps {
-  /** Called with the provider's name once it is paired. */
-  onPaired: (name: string) => void;
+  /** The providers there are now, so the one this adds can be named. */
+  knownProviderIds: readonly string[];
+  /** Called with the new provider's name once it is paired. */
+  onPaired?: ((name: string) => void) | undefined;
 }
 
 /**
  * Pairs the instance with an OpenID Connect provider (heautou, or any that supports Dynamic Client Registration) from
- * the setup URL its admin made. The server decides who may pair; this only asks. The sign-in options are asked again
- * afterwards, because the provider's button is part of them and the answer has no id to update in place.
+ * the setup URL its admin made, beside any already paired. The server decides who may pair; this only asks. The
+ * sign-in options and Settings' list are asked again afterwards, because the answers have no id to update in place.
  */
-export function PairSsoForm({ onPaired }: PairSsoFormProps) {
-  const [pairSso, { error }] = useMutation(PairSso, {
-    refetchQueries: ['SignInOptions'],
-    awaitRefetchQueries: true,
-  });
+export function PairSsoForm({ knownProviderIds, onPaired }: PairSsoFormProps) {
+  const [pairSso, { error }] = useMutation(PairSso, { refetchQueries: SSO_QUERIES, awaitRefetchQueries: true });
 
   const form = useAppForm({
     defaultValues: { setupUrl: '' },
-    onSubmit: async ({ value }) => {
+    onSubmit: async ({ value, formApi }) => {
       // A refused pairing is said by `error` below; the rejection has nowhere else to go.
       const result = await pairSso({ variables: { setupUrl: value.setupUrl.trim() } }).catch(() => null);
-      const paired = result?.data?.pairSso;
-      if (paired) {
-        onPaired(paired.name ?? UNNAMED);
+      const providers = result?.data?.pairSso.providers;
+      if (!providers) {
+        return;
       }
+      formApi.reset();
+      const added = providers.find((provider) => knownProviderIds.includes(provider.providerId) === false);
+      onPaired?.(added?.name ?? UNNAMED_PROVIDER);
     },
   });
 
@@ -61,7 +69,8 @@ export function PairSsoForm({ onPaired }: PairSsoFormProps) {
         label="Setup URL"
         type="url"
         placeholder="https://id.example.com/oidc#setup=…"
-        description="Your provider's admin makes this for Ephemeris. It works once, and only for a short while."
+        description={PAIRING_HINT}
+        autoComplete="off"
         required
       />
       <form.AppForm>

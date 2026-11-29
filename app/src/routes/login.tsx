@@ -6,6 +6,7 @@ import { InputField, useAppForm } from '@/components/app-form';
 import { CenteredCardLayout } from '@/components/centered-card-layout';
 import { PairSsoForm } from '@/components/sso/pair-sso-form';
 import { SignInOptions } from '@/components/sso/sign-in-options';
+import { hasRoomForProvider, setupWindowEnd } from '@/components/sso/sso-setup';
 import { SsoSignIn } from '@/components/sso/sso-sign-in';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -37,10 +38,11 @@ interface SentLink {
 const THEME_SLOT = <ThemePicker variant="compact" className="w-28" />;
 
 /**
- * The sign-in screen: asks for an email, then says where the link went. Where the instance has an OIDC provider, its
- * button comes first, and a sign-in there that failed comes back here with `?error=`. A new instance, with no
- * accounts and no provider, also offers to pair one, so whoever installs it can set sign-in up before there is an
- * admin to ask.
+ * The sign-in screen: asks for an email, then says where the link went. Where the instance has OIDC providers, a
+ * button for each comes first, and a sign-in there that failed comes back here with `?error=`. A new instance, with no
+ * accounts, also offers to pair providers, so whoever installs it can set sign-in up before there is an admin to ask,
+ * but only in the setup window after the server starts; once that has closed, the page says how to open it again.
+ * After there are accounts, pairing is the admin's, in Settings.
  *
  * Someone already signed in is sent on to their journal.
  */
@@ -65,7 +67,12 @@ function RequestLink({ onSent }: { onSent: (sent: SentLink) => void }) {
   const [isPairing, setIsPairing] = useState(false);
   const [paired, setPaired] = useState<string | null>(null);
   const isLocalNet = options?.authConfig.secureLocalNet === true;
-  const canOfferPairing = options?.ssoSetup.canPair === true && options.ssoSetup.source === 'NONE';
+  const setup = options?.ssoSetup;
+  // The window is only for an instance nobody has signed in to; once anyone has, the server answers no end.
+  const isNewInstance = setup !== undefined && setup.setupWindowEndsAt !== null;
+  const canOfferPairing = isNewInstance && setup.canPair && hasRoomForProvider(setup);
+  // With no accounts, a caller turned away from pairing is one who came after the window closed.
+  const isSetupClosed = isNewInstance && setup.canPair === false;
 
   const form = useAppForm({
     defaultValues: { email: '' },
@@ -106,7 +113,14 @@ function RequestLink({ onSent }: { onSent: (sent: SentLink) => void }) {
               description="Sign in with it below. The first account to sign in runs this instance."
             />
           )}
-          <SsoSignIn provider={options?.authConfig.sso ?? null} error={params.get('error')} />
+          {isSetupClosed && (
+            <Alert
+              variant="warning"
+              title="Sign-in can no longer be set up here"
+              description={`Providers could be paired on this page until ${setupWindowEnd(setup?.setupWindowEndsAt)}, shortly after the server started. Restart the server to pair here again, or sign in by link (it is in the server log) and pair from Settings.`}
+            />
+          )}
+          <SsoSignIn providers={options?.authConfig.ssoProviders ?? []} error={params.get('error')} />
           <form
             id={FORM_ID}
             className="flex flex-col gap-4"
@@ -120,12 +134,19 @@ function RequestLink({ onSent }: { onSent: (sent: SentLink) => void }) {
           </form>
           {canOfferPairing &&
             (isPairing ? (
-              <PairSsoForm
-                onPaired={(name) => {
-                  setPaired(name);
-                  setIsPairing(false);
-                }}
-              />
+              <div className="flex flex-col gap-2">
+                <p className="text-foreground/60 text-sm">
+                  This page can pair providers until {setupWindowEnd(setup?.setupWindowEndsAt)}; after that, the admin
+                  pairs them from Settings.
+                </p>
+                <PairSsoForm
+                  knownProviderIds={setup?.providers.map((provider) => provider.providerId) ?? []}
+                  onPaired={(name) => {
+                    setPaired(name);
+                    setIsPairing(false);
+                  }}
+                />
+              </div>
             ) : (
               <Button variant="link" content="Set up sign-in with a provider" onClick={() => setIsPairing(true)} />
             ))}

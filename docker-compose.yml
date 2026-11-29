@@ -20,7 +20,9 @@ services:
       SECURE_LOCAL_NET: ${SECURE_LOCAL_NET:-false}
       # The proxies in front that may set X-Forwarded-For. The sign-in throttle counts by client address.
       TRUST_PROXY: ${TRUST_PROXY:-false}
-      # An OIDC provider pinned in the environment. Leave unset to pair one from the login page instead.
+      # An OIDC provider set in the environment, beside any paired from the app. OIDC_CLIENT_SECRET is required with
+      # OIDC_ISSUER, and the redirect URI to register is <APP_URL>/api/auth/sso/callback/oidc (the server prints it).
+      # Leave unset to pair providers from the login page instead.
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}

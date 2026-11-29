@@ -10,6 +10,7 @@ const PREFLIGHT = fileURLToPath(new URL('../../core/preflight.ts', import.meta.u
 const DATABASE_URL = 'postgres://ephemeris:ephemeris@127.0.0.1:5437/ephemeris';
 const STRONG_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const ISSUER = 'https://id.example.com/oidc';
+const CLIENT = { OIDC_CLIENT_ID: 'ephemeris', OIDC_CLIENT_SECRET: 'ephemeris-secret' };
 const PUBLIC_APP_URL = 'https://journal.example.com';
 
 /**
@@ -87,8 +88,14 @@ describe('preflight with sign-in by address alone', () => {
 
 describe('preflight with an OIDC provider', () => {
   it('starts with a complete one', () => {
-    const env = { OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: 'ephemeris', OIDC_CLIENT_AUTH: 'client_secret_post' };
+    const env = { OIDC_ISSUER: ISSUER, ...CLIENT, OIDC_CLIENT_AUTH: 'client_secret_post' };
     expect(runPreflight(env)).toEqual({ status: 0, stderr: '' });
+  });
+
+  it('refuses one without a client secret: there are no public clients', () => {
+    const { status, stderr } = runPreflight({ OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: 'ephemeris' });
+    expect(status).toBe(1);
+    expect(stderr).toContain('OIDC_ISSUER needs OIDC_CLIENT_SECRET');
   });
 
   it.each([
@@ -101,13 +108,13 @@ describe('preflight with an OIDC provider', () => {
   });
 
   it('refuses an issuer that is not a URL', () => {
-    const { status, stderr } = runPreflight({ OIDC_ISSUER: 'id.example.com', OIDC_CLIENT_ID: 'ephemeris' });
+    const { status, stderr } = runPreflight({ OIDC_ISSUER: 'id.example.com', ...CLIENT });
     expect(status).toBe(1);
     expect(stderr).toContain('OIDC_ISSUER is not a URL');
   });
 
   it('refuses a client auth method it does not know', () => {
-    const env = { OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: 'ephemeris', OIDC_CLIENT_AUTH: 'jwt' };
+    const env = { OIDC_ISSUER: ISSUER, ...CLIENT, OIDC_CLIENT_AUTH: 'jwt' };
     const { status, stderr } = runPreflight(env);
     expect(status).toBe(1);
     expect(stderr).toContain('OIDC_CLIENT_AUTH must be one of');

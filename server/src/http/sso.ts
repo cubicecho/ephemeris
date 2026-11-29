@@ -1,183 +1,114 @@
 import type { Express, Request, Response } from 'express';
-import type { AuthHost } from '../auth/auth-host.ts';
 import type { Auth } from '../auth/better-auth.ts';
-import { appUrl, OIDC_PROVIDER_ID, serverUrl } from '../core/config.ts';
+import { appUrl, SSO_CALLBACK_PATH, serverUrl } from '../core/config.ts';
+import { errorMessage } from '../core/errors.ts';
 import { HttpStatus } from '../core/wire.ts';
 
 // The two legs of an OIDC sign-in that cannot be GraphQL, because the browser has to be sent somewhere: out to the
-// provider, and back from it. Both are better-auth's own endpoints (`signInSocial` and `/callback/:id`); this file
-// only carries them over HTTP and changes how the session reaches the app.
+// provider, and back from it. Both are the pairing plugin's routes on better-auth's handler, under `serverUrl()`;
+// this file only carries them over HTTP.
 //
-// better-auth would end the callback by setting a session cookie. Ephemeris keeps its session as a bearer token in
-// the app instead, so the cookie is dropped and the browser lands on /auth/sso with a one-time token, which the app
-// swaps for the session over GraphQL (`verifyOneTimeToken`).
+// The plugin ends the callback on the app's /auth/sso with a one-time token instead of a session cookie, which the
+// app swaps for the session over GraphQL (`verifyOneTimeToken`).
 
-/** Where the login page's button sends the browser. */
-export const SSO_START_PATH = `/sso/${OIDC_PROVIDER_ID}`;
-/** Where the provider sends the browser back: better-auth's callback, at its default base path. */
-export const SSO_CALLBACK_PATH = `/api/auth/callback/${OIDC_PROVIDER_ID}`;
+export { SSO_CALLBACK_PATH } from '../core/config.ts';
 
-/** The app's page that spends the one-time token. */
-const SIGNED_IN_PATH = '/auth/sso';
+/** Where a login button sends the browser: `${SSO_SIGN_IN_PATH}/<providerId>`, under `serverUrl()`. */
+export const SSO_SIGN_IN_PATH = '/api/auth/oidc-pairing/sign-in';
+
 /** The login page, which reads `?error=` and says signing in failed. */
 const FAILED_PATH = '/login';
-/** The header better-auth's bearer plugin puts a newly opened session in. */
-const SESSION_HEADER = 'set-auth-token';
-/** The query parameter the one-time token rides on to the app. */
-const TOKEN_PARAM = 'token';
 
 /** What the login page is told when something here went wrong before better-auth could say what. */
 export const SsoError = {
   SignInFailed: 'sign_in_failed',
-  CallbackFailed: 'callback_failed',
-  /** No provider: none was ever set, or it was disconnected after the login page loaded. */
+  /** No such provider: it was unpaired, or the environment's was unset, after the login page loaded. */
   Off: 'sso_off',
 } as const;
 export type SsoError = (typeof SsoError)[keyof typeof SsoError];
 
 /**
- * Mounts the start and callback routes. Always, because a provider can be paired while the server runs.
+ * Names where a login button sends the browser for a provider.
+ *
+ * @param providerId - The provider's id.
+ * @returns The absolute URL: in development the server is not the app's origin.
+ */
+export function ssoSignInUrl(providerId: string): string {
+  return `${serverUrl()}${SSO_SIGN_IN_PATH}/${encodeURIComponent(providerId)}`;
+}
+
+/**
+ * Mounts the start and callback routes.
  *
  * @param app - The Express app. Mount before the static handler, whose fallback would answer both.
- * @param host - Where the current auth instance is. With no provider, both routes send the browser back to the login
- *   page.
+ * @param auth - The auth instance, whose handler serves both.
  */
-export function mountSso(app: Express, host: AuthHost): void {
-  app.get(SSO_START_PATH, (req, res) => {
-    if (host.oidc() === null) {
-      off(res);
-      return;
-    }
-    start(host.current(), req, res).catch((error: unknown) => fail(res, SsoError.SignInFailed, error));
+export function mountSso(app: Express, auth: Auth): void {
+  app.get(`${SSO_SIGN_IN_PATH}/:providerId`, (req, res) => {
+    start(auth, req, res).catch((error: unknown) => fail(res, error));
   });
-  app.get(SSO_CALLBACK_PATH, (req, res) => {
-    if (host.oidc() === null) {
-      off(res);
-      return;
-    }
-    callback(host.current(), req, res).catch((error: unknown) => fail(res, SsoError.CallbackFailed, error));
+  app.get(`${SSO_CALLBACK_PATH}/:providerId`, (req, res) => {
+    forward(auth, req, res).catch((error: unknown) => fail(res, error));
   });
 }
 
 /**
- * Copies Express's headers into fetch `Headers`, which better-auth reads cookies from.
+ * Starts a sign-in, or says the provider is gone. The plugin would answer an unknown provider with
+ * `@better-auth/sso`'s own wording; the login page has a sentence of its own for a button that went away.
  *
- * @param raw - The request's headers as Express parsed them.
- * @returns The same headers, repeated ones appended.
- */
-function toHeaders(raw: Request['headers']): Headers {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(raw)) {
-    if (value === undefined) {
-      continue;
-    }
-    for (const one of Array.isArray(value) ? value : [value]) {
-      headers.append(name, one);
-    }
-  }
-  return headers;
-}
-
-/**
- * Starts a sign-in. better-auth makes the state (with a signed cookie that ties it to this browser), the PKCE
- * verifier and the nonce, and says where the provider's authorize page is.
- *
- * @param auth - The current auth instance.
- * @param req - The browser's request.
- * @param res - Answered with a redirect to the provider.
+ * @param auth - The auth instance.
+ * @param req - The request.
+ * @param res - The response.
  */
 async function start(auth: Auth, req: Request, res: Response): Promise<void> {
-  const { headers, response } = await auth.api.signInSocial({
-    body: {
-      provider: OIDC_PROVIDER_ID,
-      callbackURL: `${appUrl()}${SIGNED_IN_PATH}`,
-      errorCallbackURL: `${appUrl()}${FAILED_PATH}`,
-      disableRedirect: true,
-    },
-    headers: toHeaders(req.headers),
-    returnHeaders: true,
-  });
-  const url = response && 'url' in response ? response.url : undefined;
-  if (!url) {
-    throw new Error('better-auth returned no authorize URL');
+  const { providers } = await auth.api.listOidcProviders({ headers: new Headers() });
+  const isKnown = providers.some((provider) => provider.providerId === req.params.providerId);
+  if (isKnown === false) {
+    res.redirect(HttpStatus.Found, `${appUrl()}${FAILED_PATH}?error=${SsoError.Off}`);
+    return;
   }
-  for (const cookie of headers?.getSetCookie() ?? []) {
-    res.append('set-cookie', cookie);
-  }
-  res.redirect(HttpStatus.Found, url);
+  await forward(auth, req, res);
 }
 
 /**
- * The provider's redirect back. better-auth checks the state, swaps the code, verifies the id token and opens a
- * session; this then swaps the session cookie it would have set for a one-time token on the app's URL.
+ * Hands a browser request to better-auth and carries its redirect back, cookies included: the signed state cookie
+ * that ties the sign-in to this browser.
  *
- * @param auth - The current auth instance.
- * @param req - The provider's redirect, as the browser followed it.
- * @param res - Answered with a redirect to the app.
+ * @param auth - The auth instance.
+ * @param req - The request.
+ * @param res - The response.
  */
-async function callback(auth: Auth, req: Request, res: Response): Promise<void> {
-  // The callback is this server's, which in development is not the app's origin.
-  const request = new Request(new URL(req.originalUrl, serverUrl()), {
-    method: 'GET',
-    headers: toHeaders(req.headers),
-  });
-  const response = await auth.handler(request);
-  const ctx = await auth.$context;
-  const sessionCookies = new Set([ctx.authCookies.sessionToken.name, ctx.authCookies.sessionData.name]);
-
-  // The state cookie's expiry, and anything else that is not the session.
-  for (const cookie of response.headers.getSetCookie()) {
-    const isSessionCookie = sessionCookies.has(cookie.slice(0, cookie.indexOf('=')));
-    if (isSessionCookie === false) {
-      res.append('set-cookie', cookie);
+async function forward(auth: Auth, req: Request, res: Response): Promise<void> {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (typeof value === 'string') {
+      headers.set(name, value);
+    } else if (Array.isArray(value)) {
+      headers.set(name, value.join(', '));
     }
   }
-
+  const request = new globalThis.Request(new URL(req.originalUrl, serverUrl()), { method: 'GET', headers });
+  const response = await auth.handler(request);
   const location = response.headers.get('location');
   if (!location) {
-    fail(
-      res,
-      SsoError.CallbackFailed,
-      new Error(`better-auth's callback answered ${response.status} with no redirect`),
-    );
-    return;
+    throw new Error(`better-auth answered ${response.status} with no redirect`);
   }
-
-  // The bearer plugin sets this whenever a session cookie is: the new session.
-  const session = response.headers.get(SESSION_HEADER);
-  if (!session) {
-    // A refusal: better-auth is sending the browser to the login page with its error code.
-    res.redirect(HttpStatus.Found, location);
-    return;
+  for (const cookie of response.headers.getSetCookie()) {
+    res.append('set-cookie', cookie);
   }
-  const { token } = await auth.api.generateOneTimeToken({
-    headers: new Headers({ authorization: `Bearer ${session}` }),
-  });
-  const target = new URL(location, appUrl());
-  target.searchParams.set(TOKEN_PARAM, token);
-  res.redirect(HttpStatus.Found, target.toString());
-}
-
-/**
- * Sends the browser back to the login page, which says there is no provider to sign in with.
- *
- * @param res - Answered with the redirect.
- */
-function off(res: Response): void {
-  res.redirect(HttpStatus.Found, `${appUrl()}${FAILED_PATH}?error=${SsoError.Off}`);
+  res.redirect(HttpStatus.Found, location);
 }
 
 /**
  * Logs a failure and sends the browser back to the login page, which says that signing in failed.
  *
  * @param res - Answered with the redirect, unless something was already sent.
- * @param code - What the login page is told.
  * @param error - What went wrong, for the log.
  */
-function fail(res: Response, code: SsoError, error: unknown): void {
-  console.error(`[auth] OIDC ${code}:`, error);
+function fail(res: Response, error: unknown): void {
+  console.error(`[sso] ${SsoError.SignInFailed}: ${errorMessage(error)}`);
   if (res.headersSent) {
     return;
   }
-  res.redirect(HttpStatus.Found, `${appUrl()}${FAILED_PATH}?error=${encodeURIComponent(code)}`);
+  res.redirect(HttpStatus.Found, `${appUrl()}${FAILED_PATH}?error=${SsoError.SignInFailed}`);
 }
