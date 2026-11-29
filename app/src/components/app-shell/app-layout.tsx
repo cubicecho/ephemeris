@@ -6,7 +6,7 @@ import { RECENT_LIMIT, RecentDaysSection, useRecentEntries } from '@/components/
 import { Sidebar, SidebarItem, SidebarSection } from '@/components/sidebar';
 import { SidebarLayout } from '@/components/split-layout';
 import { Button } from '@/components/ui/button';
-import { LogOut } from '@/components/ui/icons';
+import { LogOut, Settings } from '@/components/ui/icons';
 import { ThemePicker } from '@/components/ui/theme-picker';
 import { useToday } from '@/components/ui/today';
 import { BookOpen, CalendarDays } from '@/lib/app-icons';
@@ -42,6 +42,9 @@ function useSignOut(): () => Promise<void> {
     navigate('/login', { replace: true });
   };
 }
+
+/** Where the instance's settings are: how people sign in. */
+const SETTINGS_PATH = '/settings';
 
 interface AppLayoutProps {
   /** The page: the one part of the chrome that scrolls. */
@@ -86,8 +89,11 @@ export function AppLayout({ contentSlot }: AppLayoutProps) {
               key="main"
               as="nav"
               label="Main"
-              // The one link that is always the same place, wherever you have wandered to.
-              contentSlot={[<SidebarLink key="today" to={`/${today}`} label="Today" iconSlot={<CalendarDays />} />]}
+              // The links that are always the same place, wherever you have wandered to.
+              contentSlot={[
+                <SidebarLink key="today" to={`/${today}`} label="Today" iconSlot={<CalendarDays />} />,
+                <SidebarLink key="settings" to={SETTINGS_PATH} label="Settings" iconSlot={<Settings />} />,
+              ]}
             />,
             <RecentDaysSection key="recent" today={today} />,
           ]}
@@ -99,7 +105,10 @@ export function AppLayout({ contentSlot }: AppLayoutProps) {
       }
       brandSlot={<BookOpen className="size-5" aria-hidden />}
       navLabel="Main"
-      navSlot={<BarLink to={`/${today}`} label="Today" iconSlot={<CalendarDays />} />}
+      navSlot={[
+        <BarLink key="today" to={`/${today}`} label="Today" iconSlot={<CalendarDays />} />,
+        <BarLink key="settings" to={SETTINGS_PATH} label="Settings" iconSlot={<Settings />} />,
+      ]}
       status={data ? `${data.entries.length} of the last ${RECENT_LIMIT} days written` : undefined}
       actionSlot={[
         <ThemePicker key="theme" variant="compact" className="w-28" />,
