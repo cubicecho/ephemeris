@@ -271,7 +271,7 @@ describe('authentication', () => {
 
   it('keeps the auth and pairing tables out of the API', async () => {
     const mine = createClient(db, await createUser(db, 'curious@example.com'));
-    for (const field of ['sessions', 'accounts', 'verifications', 'oidcSettings']) {
+    for (const field of ['sessions', 'accounts', 'verifications', 'oidcSettings', 'ssoProviders']) {
       const result = await mine.run(`query { ${field} { id } }`);
       expect(result.errors?.[0]?.message).toContain('Cannot query field');
     }
