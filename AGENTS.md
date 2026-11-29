@@ -21,7 +21,7 @@ integration is not built here, and nothing in this repo reaches out to them.
 | Forms    | TanStack Form, through cubeui's `useAppForm`      |
 | API      | graphql-yoga 5 on Express 5, GraphQL              |
 | Database | Drizzle ORM + PostgreSQL (`postgres-js`)          |
-| Auth     | better-auth (magic link, OIDC), served as GraphQL by `@cubicecho/graphql-better-auth` |
+| Auth     | better-auth (magic link, OIDC through `@better-auth/sso` + `@cubicecho/better-auth-oidc-pairing`), served as GraphQL by `@cubicecho/graphql-better-auth` |
 | Testing  | Vitest, PGlite as an in-memory Postgres fixture; Storybook stories run in Chromium |
 | Linting  | Biome (formatter + linter)                        |
 | Runtime  | Node.js 26+, ESM (`"type": "module"` throughout)  |
@@ -40,9 +40,10 @@ ephemeris/
 │       │   ├── app-shell/   # app-layout (the SidebarLayout chrome), sidebar-link
 │       │   ├── entries/     # recent-days, entry-form (the editor and its two documents)
 │       │   ├── mood/        # mood-scale, mood-field (the scale bound to a form)
-│       │   ├── sso/         # sign-in-options (the login page's first query), sso-sign-in, pair-sso-form
+│       │   ├── sso/         # sign-in-options (the login page's first query), sso-setup (Settings' query, the window), sso-sign-in,
+│       │   │                #   pair-sso-form, sso-settings (Settings' card), sso-fixtures (ssoServer, the stories' mock)
 │       │   └── *.tsx        # cubeui shells (SidebarLayout, PageLayout, CardLayout, LoadState, app-form, …)
-│       ├── routes/          # login, verify (a magic link lands), sso (an OIDC sign-in lands), journal (the one page)
+│       ├── routes/          # login, verify (a magic link lands), sso (an OIDC sign-in lands), journal (a day), settings (sign-in)
 │       ├── lib/             # apollo, auth, query, day + date, mood, cn()
 │       ├── testing/         # story-mocks: the mocked server answers stories share
 │       └── main.tsx         # Providers + the router
@@ -57,7 +58,7 @@ ephemeris/
 │       │   ├── config.ts        # Every env var, read at call time, over those defaults
 │       │   ├── errors.ts        # ErrorCode and the one factory per code
 │       │   ├── context.ts, validation.ts, wire.ts
-│       ├── http/            # app.ts (createApp), health.ts, static.ts, shutdown.ts, sso.ts (the two OIDC redirects)
+│       ├── http/            # app.ts (createApp), health.ts, static.ts, shutdown.ts, sso.ts (the two OIDC browser legs)
 │       ├── graphql/
 │       │   ├── build-schema.ts  # createSchema(db) — buildSchema + extensions
 │       │   ├── tenancy.ts       # Row scope, server-owned columns and which writes exist
@@ -65,19 +66,18 @@ ephemeris/
 │       │   ├── write-guards.ts  # writtenRows: what every table's write hooks share
 │       │   └── handler.ts, schema.ts, logger.ts, write-schema.ts
 │       ├── auth/
-│       │   ├── better-auth.ts   # createAuth(db, opts): the better-auth instance, sessionUserId
+│       │   ├── better-auth.ts   # createAuth(db, opts): the better-auth instance (and its setup window), sessionUserId
 │       │   ├── endpoints.ts     # better-auth's endpoints as GraphQL, with Ephemeris's rules in each `around`
 │       │   ├── resolvers.ts     # authConfig: which ways of signing in the login page shows
-│       │   ├── auth-host.ts     # AuthHost: the current instance, rebuilt when a provider is paired
-│       │   ├── admin.ts         # isAdmin, claimFirstAdmin, hasUsers
+│       │   ├── admin.ts         # isAdmin, claimFirstAdmin, hasUsers; the setup window and mayChangeSignIn
 │       │   └── throttle.ts, rate-limit.ts
-│       ├── sso/             # settings.ts (env vs pairing), pairing.ts (DCR), resolvers.ts (ssoSetup, pairSso, unpairSso)
+│       ├── sso/             # resolvers.ts (ssoSetup, pairSso, unpairSso over the plugin), migrate.ts (the boot move from oidc_settings)
 │       ├── entries/         # hooks.ts (the onWrite hook), input.ts (the mood scale and the body limit)
 │       └── __tests__/       # Server tests, in the same folders as what they test
 ├── db/
 │   ├── drizzle/             # Generated migrations (committed)
 │   └── src/
-│       ├── models/          # users, entries; better-auth's sessions, accounts, verifications; oidc-settings
+│       ├── models/          # users, entries; better-auth's sessions, accounts, verifications; sso-providers; oidc-settings
 │       ├── relations.ts     # defineRelations config (drives the GraphQL schema)
 │       ├── defaults.ts      # Connection and retry timings, as plain frozen data
 │       ├── ssl.ts           # isPrivateHost, requiresSsl: TLS for a public host, not for a LAN or compose one
@@ -127,7 +127,7 @@ fields and — here — the writes too, for every table in `db/src/relations.ts`
   `@cubicecho/graphql-better-auth`), `authConfig` (`auth/resolvers.ts`) and
   pairing a provider (`sso/resolvers.ts`). `entries/hooks.ts` is not a resolver:
   it is an `onWrite` hook on the generated mutations.
-- **better-auth's tables and `oidc_settings` are not in the schema.** `exclude`
+- **better-auth's tables, `sso_providers` and `oidc_settings` are not in the schema.** `exclude`
   in `tenancy.ts` keeps them out: sessions, pending links and a client secret are
   credentials, reached only through better-auth's endpoints.
 - **Ids are `UUID`, not `ID`.** The generated scalar, and what hand-written SDL
@@ -211,8 +211,8 @@ write back, so there is no window between the check and the write. `writtenRows`
 
 **Sign-in is better-auth, and sessions are rows in Postgres.** `createAuth(db,
 opts)` is a factory, not a singleton: the instance travels on the context
-(`ctx.auth`), handed out per request by `AuthHost`, and tests build the real
-one over PGlite with its links captured. Sessions go to the client as a token
+(`ctx.auth`), built once at boot (`index.ts`) and never rebuilt, and tests build
+the real one over PGlite with its links captured. Sessions go to the client as a token
 it sends back as `Authorization: Bearer` (the `bearer` plugin); there are no
 cookies but the OIDC state cookie, and better-auth's REST routes are not
 mounted. A link or a provider, never a password. The secret is
@@ -241,30 +241,71 @@ would map to UNAUTHENTICATED) — it must not sign anyone out. Signing out calls
 `signOut`, which deletes the session row, and drops the token whatever the
 server answers.
 
-**OIDC sign-in, and the environment wins.** One provider per instance, under the
-id `oidc`, through better-auth's `genericOAuth` (PKCE, state, nonce, id token
-verified). It comes from `OIDC_ISSUER`/`OIDC_CLIENT_ID` when those are set, and
-then cannot be changed from the app; otherwise from the `oidc_settings` row a
-pairing wrote; otherwise there is none. `effectiveOidc` in `sso/settings.ts` is
-the only place that decides. Only the two browser legs are HTTP routes
-(`http/sso.ts`: `/sso/oidc` and better-auth's `/api/auth/callback/oidc`, under
-`SERVER_URL`); the callback drops the session cookie better-auth would set and
-lands the browser on the app's `/auth/sso` with a one-time token, which
-`verifyOneTimeToken` swaps for the bearer session. An address the provider
-vouches for signs in to the account that already has it.
+**OIDC sign-in is `@better-auth/sso`, with providers kept by
+`@cubicecho/better-auth-oidc-pairing`.** Several providers, each an `sso_providers`
+row the plugin reads per sign-in, so the instance is built once at boot and a
+pairing signs in at once. Building it reads nothing from the database; `index.ts`
+calls `auth.api.listOidcProviders` once at boot so a bad table, or a clash over the
+`oidc` id, stops the boot rather than the first sign-in. Rules that are easy to break:
 
-**Pairing is Dynamic Client Registration, and who may pair is load-bearing.**
-`pairSso` takes a setup URL (`<issuer>#setup=<token>&name=<name>`), checks the
-issuer's discovery document names that same issuer *before* the token goes
-anywhere, registers at its `registration_endpoint` (RFC 7591), saves the client,
-and `ctx.authHost.rebuild()`s better-auth so the button appears without a
-restart. `unpairSso` deletes the client at the provider (RFC 7592) and forgets
-the row whatever it answers. Anyone may pair while there are no accounts; once
-there are, only the admin — the first account created, via `claimFirstAdmin` in
-`databaseHooks`, and on an upgraded instance the earliest one (a backfill
-migration). Otherwise a stranger could pair a provider of their own and, with
-account linking by address, sign in as anyone. Refusals are `FORBIDDEN`, a
-second pairing `CONFLICT`, and a provider's refusal carries `extensions.reason`.
+- **The environment's provider is the plugin's `pinned`**, under the id `oidc`,
+  from `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` (`envOidcProvider()` in
+  `core/config.ts`). It is one more button, listed as `ENV`, never unpaired from
+  the app (`SET_BY_ENVIRONMENT`), and paired providers sit beside it under ids of
+  their own. **Only `index.ts` passes `pinned`** (the provider, or `null`, which
+  deletes one an earlier boot wrote). Every other instance leaves it out entirely:
+  `auth/endpoints.ts` builds one only to describe the GraphQL fields, also at
+  codegen, and `pinned: null` there would delete the real row. In tests, every
+  instance over one database must agree on it (`createTestAuth(db, { pinned })`).
+- **A client secret is required.** `@better-auth/sso` has no public-client auth, so
+  preflight refuses `OIDC_ISSUER` without `OIDC_CLIENT_SECRET`.
+- **The redirect URI is `<SERVER_URL>/api/auth/sso/callback/<id>`** (`oidcRedirectUri`),
+  `/api/auth/sso/callback/oidc` for the environment's, which the boot log prints
+  under `[sso]`. Until the move to the plugin it was `/api/auth/callback/oidc`; an
+  alias cannot help, because sso sends the new URI as `redirect_uri`. Every place
+  that names it (README, `.env.example`, compose) changes together.
+- **The two browser legs are the plugin's routes** on `auth.handler`, carried by
+  `http/sso.ts` under `SERVER_URL`: the start at `/api/auth/oidc-pairing/sign-in/<id>`
+  (`ssoSignInUrl`, absolute because in development the server is not the app's
+  origin) and the callback. The start route answers an unknown id with
+  `/login?error=sso_off` itself, so the login page can say the button is gone. The
+  callback ends on the app's `/auth/sso?token=…` with a one-time token, never a
+  session cookie, and `verifyOneTimeToken` (the plugin's `verifyOidcSignIn`, renamed
+  by graphql-better-auth's `fieldName`) swaps it for the bearer session.
+- **`trustedOrigins` is `[APP_URL's origin]`** and the plugin adds each provider's
+  origins beside it (better-auth merges the two), which is what lets a sign-in end
+  on the app's origin in development.
+- **Names are the plugin's.** A new OIDC account takes `name`, else
+  `preferred_username`, else the address's local part. There is no
+  `user.create.before` hook here; one that filled in a blank name would get there
+  first and lose the username, so if one is added it must leave a blank name alone
+  on `/sso/` paths.
+- **`oidc_settings` is read only by the boot move** (`sso/migrate.ts`): a pairing
+  kept the old way moves its client to the new callback at the provider (RFC 7592,
+  on the origin it was paired on) and becomes a provider row, never under `oidc`, so
+  an instance with both keeps both. A provider that refuses leaves the instance to
+  pair again; one that can't be reached keeps the row for the next start. The
+  table is dropped in a later release.
+
+**Who may pair is load-bearing** (`mayChangeSignIn` in `auth/admin.ts`, which the
+plugin asks with the session it reads from the request's headers): the admin, at
+any time, from Settings; with no accounts, anyone, but only within the setup
+window, `AUTH_DEFAULTS.ssoSetupWindowMinutes` after the server started
+(`startedAt` is captured first thing in `index.ts` and passed to `createAuth`,
+whose instance carries `setupWindow`). Past it the login page says to restart the
+server, or sign in by link and pair from Settings. The admin is the first account
+created, via `claimFirstAdmin` in `databaseHooks`, and on an upgraded instance the
+earliest one (a backfill migration). Otherwise a stranger could pair a provider of
+their own and, with account linking by address, sign in as anyone. `pairingError`
+(`sso/resolvers.ts`) maps the plugin's codes, passed on as `extensions.reason`:
+`NOT_ALLOWED_TO_PAIR` is FORBIDDEN (reason `SETUP_WINDOW_CLOSED` when there are no
+accounts), `SET_BY_ENVIRONMENT` FORBIDDEN, `ALREADY_PAIRED` and
+`TOO_MANY_PROVIDERS` CONFLICT, `NO_SUCH_PROVIDER` NOT_FOUND, `RATE_LIMITED`
+TOO_MANY_REQUESTS, and the other pairing failures BAD_USER_INPUT. Up to
+`AUTH_DEFAULTS.oidcMaxProviders` may be paired. Settings (`/settings`) lists them
+for anyone signed in; only `canPair` callers see the issuers, Unpair and the paste
+form. A test for any of this sends a real session (`createSessionToken` and
+`bearer`), not only a `userId`.
 
 **Every day is a URL.** `/` only ever redirects to today; the page itself lives
 at `/:date`. A date that is not a real calendar day redirects to today rather

@@ -1,9 +1,9 @@
 import { extendSchema, type GraphQLSchema, parse } from 'graphql';
-import { magicLinkRequired, serverUrl } from '../core/config.ts';
+import { magicLinkRequired } from '../core/config.ts';
 import type { Context } from '../core/context.ts';
 import { objectType } from '../graphql/object-type.ts';
-import { SSO_START_PATH } from '../http/sso.ts';
-import { effectiveOidc } from '../sso/settings.ts';
+import { ssoSignInUrl } from '../http/sso.ts';
+import { listProviders } from '../sso/resolvers.ts';
 
 const QUERY_TYPE = 'Query';
 
@@ -15,12 +15,17 @@ const AUTH_SDL = parse(`
     only. False means signing in by address sends a link to follow.
     """
     secureLocalNet: Boolean!
-    """The OIDC provider to sign in with (OIDC_ISSUER, or the paired one), or null when there is none."""
-    sso: SsoProvider
+    """
+    The OIDC providers to sign in with, one button each: the environment's (OIDC_ISSUER) and any paired. Empty when
+    there are none.
+    """
+    ssoProviders: [SsoProvider!]!
   }
 
   """An OpenID Connect provider the sign-in page offers."""
   type SsoProvider {
+    """The provider's id: the last part of signInUrl."""
+    providerId: String!
     """What the button calls it (OIDC_NAME, or the name in the setup URL)."""
     name: String!
     """Where the button sends the browser. Absolute: in development the server is not the app's origin."""
@@ -44,10 +49,14 @@ export function applyAuthExtension(schema: GraphQLSchema): GraphQLSchema {
   const queries = objectType(extendedSchema, QUERY_TYPE).getFields();
 
   queries.authConfig.resolve = async (_parent: unknown, _args: unknown, context: Context) => {
-    const { config: oidc } = await effectiveOidc(context.db);
+    const { providers } = await listProviders(context);
     return {
       secureLocalNet: magicLinkRequired() === false,
-      sso: oidc === null ? null : { name: oidc.name, signInUrl: `${serverUrl()}${SSO_START_PATH}` },
+      ssoProviders: providers.map(({ providerId, name }) => ({
+        providerId,
+        name,
+        signInUrl: ssoSignInUrl(providerId),
+      })),
     };
   };
 

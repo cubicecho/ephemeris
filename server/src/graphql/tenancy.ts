@@ -29,8 +29,11 @@ export const ALL_TABLES = [USERS_TABLE, ...USER_OWNED_TABLES] as const;
 
 /** better-auth's tables. Sessions and pending links are credentials, reached only through better-auth's endpoints. */
 export const AUTH_TABLES = ['sessions', 'accounts', 'verifications'] as const;
-/** Tables the server keeps for itself: the OIDC pairing, whose client secret nothing reads back out. */
-export const SERVER_TABLES = ['oidcSettings'] as const;
+/**
+ * Tables the server keeps for itself: the OIDC providers and the old pairing row, whose client secrets nothing reads
+ * back out.
+ */
+export const SERVER_TABLES = ['oidcSettings', 'ssoProviders'] as const;
 
 /** Kept out of the schema altogether, so they need no `scope`: there is no generated field to scope. */
 export const exclude: NonNullable<BuildSchemaConfig['exclude']> = { tables: [...AUTH_TABLES, ...SERVER_TABLES] };

@@ -20,7 +20,7 @@ import {
 // in by address alone, EXPOSE_MAGIC_LINK handing the link back, the throttle, and
 // a bad link answering BAD_USER_INPUT so that it never signs anyone out.
 
-const CONFIG = `query { authConfig { secureLocalNet sso { name } } }`;
+const CONFIG = `query { authConfig { secureLocalNet ssoProviders { name } } }`;
 const SIGN_IN = `mutation ($email: String!) { signInMagicLink(email: $email) { status token userId magicLink } }`;
 const VERIFY = `mutation ($token: String!) { magicLinkVerify(token: $token) { token user { id } } }`;
 const SESSION = `query { getSession { user { id email } } }`;
@@ -79,7 +79,7 @@ afterEach(() => {
 describe('authConfig', () => {
   it('asks for a link by default, and offers no provider without one', async () => {
     const data = await anonymous.expectOk(CONFIG);
-    expect(data.authConfig).toEqual({ secureLocalNet: false, sso: null });
+    expect(data.authConfig).toEqual({ secureLocalNet: false, ssoProviders: [] });
   });
 
   it.each([
@@ -271,7 +271,7 @@ describe('authentication', () => {
 
   it('keeps the auth and pairing tables out of the API', async () => {
     const mine = createClient(db, await createUser(db, 'curious@example.com'));
-    for (const field of ['sessions', 'accounts', 'verifications', 'oidcSettings']) {
+    for (const field of ['sessions', 'accounts', 'verifications', 'oidcSettings', 'ssoProviders']) {
       const result = await mine.run(`query { ${field} { id } }`);
       expect(result.errors?.[0]?.message).toContain('Cannot query field');
     }

@@ -33,10 +33,7 @@ export default defineConfig({
     port: 3000,
     // The OIDC sign-in's two browser legs too (server/src/http/sso.ts), so SERVER_URL may be this origin in dev.
     proxy: Object.fromEntries(
-      ['/graphql', '/sso', '/api/auth'].map((prefix) => [
-        prefix,
-        process.env.EPHEMERIS_SERVER_URL ?? 'http://localhost:3005',
-      ]),
+      ['/graphql', '/api/auth'].map((prefix) => [prefix, process.env.EPHEMERIS_SERVER_URL ?? 'http://localhost:3005']),
     ),
   },
 });

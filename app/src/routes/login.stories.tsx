@@ -1,42 +1,47 @@
 import type { MockLink } from '@apollo/client/testing';
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { GraphQLError } from 'graphql';
 import { Route, Routes } from 'react-router';
 import { expect, userEvent, within } from 'storybook/test';
-import type { SsoSource } from '@/__generated__/graphql';
-import { PairSso } from '@/components/sso/pair-sso-form';
 import { SignInOptions } from '@/components/sso/sign-in-options';
+import { ENV_PROVIDER, FULL, HEAUTOU, KEYCLOAK, SsoCaller, ssoServer } from '@/components/sso/sso-fixtures';
 import { getToken, setToken } from '@/lib/auth';
 import { LoginPage, SignInMagicLink } from './login.tsx';
 
 const EMAIL = 'writer@example.com';
 const REQUEST = { query: SignInMagicLink, variables: { email: EMAIL } };
-const PROVIDER = { name: 'heautou', signInUrl: 'http://localhost:3005/sso/oidc' };
 const SETUP_URL = 'https://id.example.com/oidc#setup=a-setup-token&name=heautou';
 
-/** What the server says about signing in, as far as one story cares. */
-interface Options {
-  secureLocalNet?: boolean;
-  sso?: typeof PROVIDER | null;
-  canPair?: boolean;
-  source?: SsoSource;
+/**
+ * The server's answer to the sign-in options the page asks for first, on an instance that has accounts and no
+ * provider: for the stories whose subject is the link request.
+ *
+ * @param [options] - Whether an address alone signs in.
+ * @returns A mock that answers once.
+ */
+function optionsMock({ secureLocalNet = false }: { secureLocalNet?: boolean } = {}): MockLink.MockedResponse {
+  return {
+    request: { query: SignInOptions },
+    result: {
+      data: {
+        authConfig: { secureLocalNet, ssoProviders: [] },
+        ssoSetup: { canPair: false, maxProviders: 5, setupWindowEndsAt: null, providers: [] },
+      },
+    },
+  };
 }
 
 /**
- * The server's answer to the sign-in options the page asks for first.
+ * Pastes a setup URL into the login page's pairing form and connects.
  *
- * @param [options] - What differs from an instance that sends links, has no provider, and may not be paired.
- * @returns A mock that answers once.
+ * @param canvasElement - The story's root.
+ * @param [url] - The setup URL.
  */
-function optionsMock({
-  secureLocalNet = false,
-  sso = null,
-  canPair = false,
-  source = 'NONE',
-}: Options = {}): MockLink.MockedResponse {
-  return {
-    request: { query: SignInOptions },
-    result: { data: { authConfig: { secureLocalNet, sso }, ssoSetup: { source, canPair } } },
-  };
+async function pairFromTheLoginPage(canvasElement: HTMLElement, url = SETUP_URL): Promise<void> {
+  const canvas = within(canvasElement);
+  await userEvent.click(await canvas.findByRole('button', { name: 'Set up sign-in with a provider' }));
+  await userEvent.type(canvas.getByRole('textbox', { name: /Setup URL/ }), url);
+  await userEvent.click(canvas.getByRole('button', { name: 'Connect' }));
 }
 
 const meta = {
@@ -164,22 +169,41 @@ export const Refused: Story = {
 };
 
 export const WithAProvider: Story = {
-  parameters: { apolloClient: { mocks: [optionsMock({ sso: PROVIDER })] } },
+  parameters: { apolloClient: { resolvers: ssoServer([HEAUTOU], { caller: SsoCaller.Stranger }) } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
 
     // A plain link to the server, which sends the browser on to the provider.
     await expect(await canvas.findByRole('link', { name: 'Sign in with heautou' })).toHaveAttribute(
       'href',
-      PROVIDER.signInUrl,
+      'http://localhost:3005/api/auth/oidc-pairing/sign-in/heautou',
     );
     await expect(canvas.getByText('or sign in by email')).toBeVisible();
     await expect(canvas.getByRole('textbox', { name: /Email/ })).toBeVisible();
+    // The instance has accounts, so pairing is the admin's, in Settings.
+    await expect(canvas.queryByRole('button', { name: 'Set up sign-in with a provider' })).not.toBeInTheDocument();
+  },
+};
+
+export const WithSeveralProviders: Story = {
+  parameters: {
+    apolloClient: { resolvers: ssoServer([ENV_PROVIDER, HEAUTOU, KEYCLOAK], { caller: SsoCaller.Stranger }) },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    // One button each, the environment's among them.
+    await expect(await canvas.findByRole('link', { name: 'Sign in with Company SSO' })).toBeVisible();
+    await expect(canvas.getByRole('link', { name: 'Sign in with heautou' })).toBeVisible();
+    await expect(canvas.getByRole('link', { name: 'Sign in with keycloak' })).toBeVisible();
   },
 };
 
 export const ProviderSignInFailed: Story = {
-  parameters: { route: '/login?error=state_mismatch', apolloClient: { mocks: [optionsMock({ sso: PROVIDER })] } },
+  parameters: {
+    route: '/login?error=state_mismatch',
+    apolloClient: { resolvers: ssoServer([HEAUTOU], { caller: SsoCaller.Stranger }) },
+  },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
 
@@ -200,30 +224,53 @@ export const ProviderGone: Story = {
 };
 
 export const PairsAProvider: Story = {
-  parameters: {
-    apolloClient: {
-      mocks: [
-        optionsMock({ canPair: true }),
-        {
-          request: { query: PairSso, variables: { setupUrl: SETUP_URL } },
-          result: { data: { pairSso: { source: 'PAIRED', name: 'heautou', canPair: true } } },
-        },
-        // Asked again once paired, which is what puts the button on the page.
-        optionsMock({ sso: PROVIDER, canPair: true, source: 'PAIRED' }),
-      ],
-    },
-  },
+  parameters: { apolloClient: { resolvers: ssoServer([], { caller: SsoCaller.NewInstance }) } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
 
-    // A new instance: anyone may set sign-in up, because there is no admin yet to ask.
-    await userEvent.click(await canvas.findByRole('button', { name: 'Set up sign-in with a provider' }));
-    await userEvent.type(canvas.getByRole('textbox', { name: /Setup URL/ }), SETUP_URL);
-    await userEvent.click(canvas.getByRole('button', { name: 'Connect' }));
+    // A new instance: anyone may set sign-in up while the window is open, because there is no admin yet to ask.
+    await pairFromTheLoginPage(canvasElement);
 
     await expect(await canvas.findByText('Paired with heautou')).toBeVisible();
     await expect(await canvas.findByRole('link', { name: 'Sign in with heautou' })).toBeVisible();
-    // Paired, so there is nothing left to set up from here.
+    // Several may be paired, so another can be added beside it.
+    await userEvent.click(canvas.getByRole('button', { name: 'Set up sign-in with a provider' }));
+    await expect(canvas.getByText(/This page can pair providers until/)).toBeVisible();
+  },
+};
+
+export const PairsBesideTheEnvironment: Story = {
+  parameters: { apolloClient: { resolvers: ssoServer([ENV_PROVIDER], { caller: SsoCaller.NewInstance }) } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    await expect(await canvas.findByRole('link', { name: 'Sign in with Company SSO' })).toBeVisible();
+    await pairFromTheLoginPage(canvasElement);
+    await expect(await canvas.findByRole('link', { name: 'Sign in with heautou' })).toBeVisible();
+    await expect(canvas.getByRole('link', { name: 'Sign in with Company SSO' })).toBeVisible();
+  },
+};
+
+export const AtTheLimit: Story = {
+  parameters: { apolloClient: { resolvers: ssoServer(FULL, { caller: SsoCaller.NewInstance }) } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    await expect(await canvas.findByRole('link', { name: 'Sign in with provider-1' })).toBeVisible();
+    // As many as an instance can have: nothing more to pair from here.
+    await expect(canvas.queryByRole('button', { name: 'Set up sign-in with a provider' })).not.toBeInTheDocument();
+  },
+};
+
+export const SetupWindowClosed: Story = {
+  parameters: { apolloClient: { resolvers: ssoServer([], { caller: SsoCaller.WindowClosed }) } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    await expect(await canvas.findByText('Sign-in can no longer be set up here')).toBeVisible();
+    // Says when it closed, and both ways to open it again.
+    await expect(canvas.getByText(/Restart the server/)).toBeVisible();
+    await expect(canvas.getByText(/pair from Settings/)).toBeVisible();
     await expect(canvas.queryByRole('button', { name: 'Set up sign-in with a provider' })).not.toBeInTheDocument();
   },
 };
@@ -231,21 +278,18 @@ export const PairsAProvider: Story = {
 export const PairingRefused: Story = {
   parameters: {
     apolloClient: {
-      mocks: [
-        optionsMock({ canPair: true }),
-        {
-          request: { query: PairSso, variables: { setupUrl: SETUP_URL } },
-          error: new Error('This setup URL has expired, was used already, or was cancelled.'),
-        },
-      ],
+      resolvers: ssoServer([], {
+        caller: SsoCaller.NewInstance,
+        pairError: new GraphQLError('This setup URL has expired, was used already, or was cancelled.', {
+          extensions: { code: 'BAD_USER_INPUT', reason: 'EXPIRED' },
+        }),
+      }),
     },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
 
-    await userEvent.click(await canvas.findByRole('button', { name: 'Set up sign-in with a provider' }));
-    await userEvent.type(canvas.getByRole('textbox', { name: /Setup URL/ }), SETUP_URL);
-    await userEvent.click(canvas.getByRole('button', { name: 'Connect' }));
+    await pairFromTheLoginPage(canvasElement);
 
     await expect(await canvas.findByText('Could not pair')).toBeVisible();
     await expect(canvas.getByText(/has expired/)).toBeVisible();

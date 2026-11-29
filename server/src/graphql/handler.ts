@@ -2,8 +2,7 @@ import type { DB } from '@cubicecho/ephemeris-db';
 import type { Request } from 'express';
 import type { GraphQLSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
-import type { AuthHost } from '../auth/auth-host.ts';
-import { sessionUserId } from '../auth/better-auth.ts';
+import { type Auth, sessionUserId } from '../auth/better-auth.ts';
 import type { RateLimiter } from '../auth/rate-limit.ts';
 import { isProduction } from '../core/config.ts';
 import { type Context, UNKNOWN_IP } from '../core/context.ts';
@@ -19,8 +18,8 @@ interface ServerContext {
 /** What every request's context is built from. */
 export interface ContextDeps {
   db: DB;
-  /** Hands out the current auth instance. Pairing a provider rebuilds it while the server runs. */
-  authHost: AuthHost;
+  /** The auth instance. Pairing a provider changes its rows, never the instance. */
+  auth: Auth;
   limiter: RateLimiter;
 }
 
@@ -30,15 +29,18 @@ export type ContextFactory = (headers: Headers, ip?: string) => Promise<Context>
 /**
  * Builds the factory that turns a request into its context: the one place a request's caller is read.
  *
- * @param deps - The database, the auth host and the sign-in throttle every resolver is given.
+ * @param deps - The database, the auth instance and the sign-in throttle every resolver is given.
  * @returns The factory.
  */
-export function createContextFactory({ db, authHost, limiter }: ContextDeps): ContextFactory {
-  return async (headers, ip = UNKNOWN_IP) => {
-    // Asked per request: pairing a provider swaps the instance while the server runs.
-    const auth = authHost.current();
-    return { db, auth, authHost, limiter, ip, headers, userId: await sessionUserId(auth, headers) };
-  };
+export function createContextFactory({ db, auth, limiter }: ContextDeps): ContextFactory {
+  return async (headers, ip = UNKNOWN_IP) => ({
+    db,
+    auth,
+    limiter,
+    ip,
+    headers,
+    userId: await sessionUserId(auth, headers),
+  });
 }
 
 /**

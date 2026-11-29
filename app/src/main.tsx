@@ -10,6 +10,7 @@ import { getToken } from '@/lib/auth';
 import type { SlotNode } from '@/lib/utils';
 import { JournalRoute } from '@/routes/journal';
 import { LoginPage } from '@/routes/login';
+import { SettingsRoute } from '@/routes/settings';
 import { SsoPage } from '@/routes/sso';
 import { VerifyPage } from '@/routes/verify';
 import './index.css';
@@ -53,7 +54,7 @@ function ThemeSync() {
  * than rendering today's page at `/` means a bookmarked day stays that day and
  * the browser's back button walks the days you visited.
  *
- * `/login`, `/auth/verify` and `/auth/sso` still win over `/:date` — react-router ranks a
+ * `/login`, `/auth/verify`, `/auth/sso` and `/settings` still win over `/:date` — react-router ranks a
  * static segment above a dynamic one — and anything else that is not a date
  * redirects from inside the route.
  */
@@ -72,6 +73,7 @@ createRoot(rootElement).render(
           <Route path="/auth/verify" element={<VerifyPage />} />
           <Route path="/auth/sso" element={<SsoPage />} />
           <Route path="/" element={<TodayRedirect />} />
+          <Route path="/settings" element={<RequireAuth contentSlot={<SettingsRoute />} />} />
           <Route path="/:date" element={<RequireAuth contentSlot={<JournalRoute />} />} />
         </Routes>
       </BrowserRouter>

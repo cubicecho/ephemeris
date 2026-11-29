@@ -1,20 +1,19 @@
-import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { PinnedProvider } from '@cubicecho/better-auth-oidc-pairing';
+import * as dbSchema from '@cubicecho/ephemeris-db/schema';
 import express from 'express';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fixedAuthHost } from '../../auth/auth-host.ts';
 import type { Auth } from '../../auth/better-auth.ts';
 import { createRateLimiter } from '../../auth/rate-limit.ts';
-import type { OidcConfig } from '../../core/config.ts';
+import { OIDC_PROVIDER_ID } from '../../core/config.ts';
 import { ErrorCode } from '../../core/errors.ts';
 import { HttpStatus } from '../../core/wire.ts';
 import { createApp } from '../../http/app.ts';
-import { SSO_CALLBACK_PATH, SSO_START_PATH } from '../../http/sso.ts';
+import { SSO_CALLBACK_PATH, SsoError, ssoSignInUrl } from '../../http/sso.ts';
 import {
   closeTestDb,
   createClient,
@@ -24,141 +23,25 @@ import {
   resetTestDb,
   type TestDb,
 } from '../helpers.ts';
+import { CLIENT_ID, CLIENT_SECRET, type FakeProvider, startFakeProvider } from '../sso/fake-provider.ts';
 
-// The whole OIDC sign-in through the real app, against a stand-in provider that
-// does what heautou (oidc-provider) does: discovery, a JWKS, a code flow with a
-// client secret in a Basic header, PKCE, and a signed id token carrying the nonce.
+// The whole OIDC sign-in through the real app, with the provider set in the environment (OIDC_ISSUER, the pairing
+// plugin's `pinned`), against a stand-in that does what heautou (oidc-provider) does: discovery, a JWKS, a code flow
+// with a client secret in a Basic header, PKCE, and a signed id token. Pairing has a suite of its own.
 
 const VERIFY = 'mutation ($token: String!) { verifyOneTimeToken(token: $token) { token userId } }';
-const CONFIG = '{ authConfig { sso { name signInUrl } } }';
-const CLIENT_ID = 'ephemeris';
-const CLIENT_SECRET = 'ephemeris-secret';
+const CONFIG = '{ authConfig { ssoProviders { providerId name signInUrl } } }';
 
-interface Profile {
-  sub: string;
-  email?: string;
-  name?: string;
-  preferred_username?: string;
-}
-
-interface FakeProvider {
-  issuer: string;
-  /** Who the next sign-in is. */
-  profile: Profile;
-  /** Plays the browser at the authorize endpoint: the code and state it would be sent back with. */
-  authorize(url: string): { code: string; state: string };
-  close(): Promise<void>;
-}
-
-/**
- * Listens on a free loopback port.
- *
- * @param app - What to serve.
- * @returns The server, and the origin it answers on.
- */
-async function listen(app: express.Express): Promise<{ server: Server; origin: string }> {
-  const server = await new Promise<Server>((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
-}
-
-/**
- * Stops a server.
- *
- * @param server - The server to stop.
- * @returns Once it has stopped.
- */
-function close(server: Server): Promise<void> {
-  return new Promise((resolve) => server.close(() => resolve()));
-}
-
-/**
- * Starts the stand-in provider on a port of its own.
- *
- * @returns The provider, signing the next sign-in in as Ada.
- */
-async function startProvider(): Promise<FakeProvider> {
-  const { publicKey, privateKey } = await generateKeyPair('RS256');
-  const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
-  const codes = new Map<string, { nonce: string; challenge: string; redirectUri: string; profile: Profile }>();
-  const app = express();
-  const { server, origin } = await listen(app);
-  const issuer = `${origin}/oidc`;
-  const provider: FakeProvider = {
-    issuer,
-    profile: { sub: 'u1', email: 'ada@example.com', name: 'Ada' },
-    authorize(url) {
-      const params = new URL(url).searchParams;
-      expect(params.get('client_id')).toBe(CLIENT_ID);
-      expect(params.get('scope')?.split(' ')).toEqual(expect.arrayContaining(['openid', 'email', 'profile']));
-      expect(params.get('code_challenge_method')).toBe('S256');
-      const code = randomUUID();
-      codes.set(code, {
-        nonce: params.get('nonce') ?? '',
-        challenge: params.get('code_challenge') ?? '',
-        redirectUri: params.get('redirect_uri') ?? '',
-        profile: provider.profile,
-      });
-      return { code, state: params.get('state') ?? '' };
-    },
-    close: () => close(server),
-  };
-
-  app.get('/oidc/.well-known/openid-configuration', (_req, res) => {
-    res.json({
-      issuer,
-      authorization_endpoint: `${issuer}/auth`,
-      token_endpoint: `${issuer}/token`,
-      userinfo_endpoint: `${issuer}/me`,
-      jwks_uri: `${issuer}/jwks`,
-      id_token_signing_alg_values_supported: ['RS256'],
-      token_endpoint_auth_methods_supported: ['client_secret_basic'],
-    });
-  });
-  app.get('/oidc/jwks', (_req, res) => {
-    res.json({ keys: [jwk] });
-  });
-  app.post('/oidc/token', express.urlencoded({ extended: false }), async (req, res) => {
-    const basic = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-    if (req.headers.authorization !== `Basic ${basic}`) {
-      res.status(401).json({ error: 'invalid_client' });
-      return;
-    }
-    const grant = codes.get(req.body.code);
-    codes.delete(req.body.code);
-    const challenge = createHash('sha256').update(String(req.body.code_verifier)).digest('base64url');
-    if (!grant || grant.challenge !== challenge || grant.redirectUri !== req.body.redirect_uri) {
-      res.status(400).json({ error: 'invalid_grant' });
-      return;
-    }
-    const { profile } = grant;
-    const idToken = await new SignJWT({
-      ...profile,
-      email_verified: profile.email ? true : undefined,
-      nonce: grant.nonce,
-    })
-      .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
-      .setIssuer(issuer)
-      .setAudience(CLIENT_ID)
-      .setSubject(profile.sub)
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(privateKey);
-    res.json({ access_token: `at-${profile.sub}`, token_type: 'Bearer', expires_in: 300, id_token: idToken });
-  });
-  app.get('/oidc/me', (req, res) => {
-    const sub = String(req.headers.authorization).replace('Bearer at-', '');
-    const profile = sub === provider.profile.sub ? provider.profile : null;
-    res.json(profile ? { ...profile, email_verified: Boolean(profile.email) } : {});
-  });
-  return provider;
-}
+/** Where the app is in development: Vite's port, which is not the server's. Nothing listens there in this suite. */
+const DEV_APP_URL = 'http://localhost:3000';
 
 let db: TestDb;
 let provider: FakeProvider;
 let auth: Auth;
 let server: Server;
+/** Where the server listens: SERVER_URL. */
+let serverUrl: string;
+/** Where the app's pages are: APP_URL. The same as `serverUrl` unless a test says otherwise. */
 let appUrl: string;
 
 beforeAll(async () => {
@@ -171,38 +54,64 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetTestDb(db);
-  provider = await startProvider();
+  provider = await startFakeProvider();
   // Logged refusals are expected here; keep them out of the run's output.
   vi.spyOn(console, 'error').mockImplementation(() => {});
+});
 
-  // createApp builds the routes before it is listening, and APP_URL has to name
-  // the port it ends up on, so the app is mounted into an outer one.
-  const outer = express();
-  ({ server, origin: appUrl } = await listen(outer));
-  // One origin for both: better-auth builds its callback from SERVER_URL, and http/sso.ts the app's pages from APP_URL.
-  vi.stubEnv('APP_URL', appUrl);
-  vi.stubEnv('SERVER_URL', appUrl);
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await provider.close();
+});
 
-  const oidc: OidcConfig = {
+/**
+ * The environment's provider, as index.ts reads it from OIDC_*.
+ *
+ * @returns The stand-in, registered by hand as an operator would.
+ */
+function pinnedProvider(): PinnedProvider {
+  return {
     issuer: provider.issuer,
     clientId: CLIENT_ID,
     clientSecret: CLIENT_SECRET,
     clientAuth: 'client_secret_basic',
     name: 'heautou',
   };
-  auth = createTestAuth(db, oidc).auth;
-  const authHost = fixedAuthHost(auth, oidc);
+}
+
+/**
+ * Starts the app with the environment's provider pinned.
+ *
+ * @param [options] - Where the app's pages are, when not on the server's origin, and the provider to pin.
+ */
+async function startApp({
+  pageUrl,
+  pinned = pinnedProvider(),
+}: {
+  pageUrl?: string;
+  pinned?: PinnedProvider | null;
+} = {}): Promise<void> {
+  // createApp builds the routes before it is listening, and SERVER_URL has to name the port it ends up on, so the
+  // app is mounted into an outer one.
+  const outer = express();
+  server = await new Promise<Server>((resolve) => {
+    const listening = outer.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  appUrl = pageUrl ?? serverUrl;
+  // better-auth builds the callback from SERVER_URL, and sends the browser on to the app's pages at APP_URL.
+  vi.stubEnv('SERVER_URL', serverUrl);
+  vi.stubEnv('APP_URL', appUrl);
+  // What the operator registered at the provider: the redirect URI the server prints at boot.
+  provider.redirectUris = [`${serverUrl}${SSO_CALLBACK_PATH}/${OIDC_PROVIDER_ID}`];
+  auth = createTestAuth(db, { pinned }).auth;
   // With a built client, so a route missing here would be answered by its SPA fallback, not a 404.
   const staticDir = await mkdtemp(join(tmpdir(), 'ephemeris-sso-'));
   await writeFile(join(staticDir, 'index.html'), '<!doctype html><title>Ephemeris</title>');
-  outer.use(await createApp({ db, authHost, limiter: createRateLimiter(), staticDir }));
-});
-
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  await close(server);
-  await provider.close();
-});
+  outer.use(createApp({ db, auth, limiter: createRateLimiter(), staticDir }));
+}
 
 /**
  * Reads the cookies a response set, as a request's Cookie header.
@@ -224,14 +133,14 @@ function cookiesFrom(response: Response): string {
  * @returns Where the callback sent the browser, and the callback's response.
  */
 async function signIn(tamper?: (callback: URL) => void): Promise<{ location: URL; callback: Response }> {
-  const start = await fetch(`${appUrl}${SSO_START_PATH}`, { redirect: 'manual' });
+  const start = await fetch(ssoSignInUrl(OIDC_PROVIDER_ID), { redirect: 'manual' });
   expect(start.status).toBe(HttpStatus.Found);
   const authorizeUrl = start.headers.get('location') ?? '';
   expect(authorizeUrl.startsWith(`${provider.issuer}/auth?`)).toBe(true);
-  expect(new URL(authorizeUrl).searchParams.get('redirect_uri')).toBe(`${appUrl}${SSO_CALLBACK_PATH}`);
 
-  const { code, state } = provider.authorize(authorizeUrl);
-  const back = new URL(`${appUrl}${SSO_CALLBACK_PATH}`);
+  const { code, state, redirectUri } = provider.authorize(authorizeUrl);
+  expect(redirectUri).toBe(`${serverUrl}${SSO_CALLBACK_PATH}/${OIDC_PROVIDER_ID}`);
+  const back = new URL(redirectUri);
   back.searchParams.set('code', code);
   back.searchParams.set('state', state);
   back.searchParams.set('iss', provider.issuer);
@@ -263,52 +172,80 @@ async function sessionUserId(token: string): Promise<string | undefined> {
 }
 
 /**
- * Reads a user's name straight from the database.
+ * Reads a user's name and admin flag straight from the database.
  *
  * @param id - The user.
- * @returns The name, or null when it has none.
+ * @returns The row's two columns, or undefined for no such user.
  */
-async function nameOf(id: string): Promise<string | null> {
-  const [user] = await db.query.users.findMany({ where: { id }, columns: { name: true } });
-  return user?.name ?? null;
+async function userRow(id: string): Promise<{ name: string | null; isAdmin: boolean } | undefined> {
+  const [user] = await db.query.users.findMany({ where: { id }, columns: { name: true, isAdmin: true } });
+  return user;
 }
 
 type Verified = { verifyOneTimeToken: { token: string; userId: string } };
 
-describe('OIDC sign-in', () => {
+/**
+ * Signs in and spends the token.
+ *
+ * @returns The new session's user id.
+ */
+async function signInAs(): Promise<string> {
+  const { location } = await signIn();
+  const result = await verify(location.searchParams.get('token') ?? '');
+  expect(result.errors).toBeUndefined();
+  return (result.data as Verified).verifyOneTimeToken.userId;
+}
+
+describe('OIDC sign-in with the environment provider', () => {
   it('lands on /auth/sso with a one-time token the app swaps for a session', async () => {
+    await startApp();
     const { location, callback } = await signIn();
     expect(location.origin + location.pathname).toBe(`${appUrl}/auth/sso`);
-    // The session goes to the app as a bearer token, never as a cookie.
+    // The session goes to the app as a bearer token, never as a cookie or a header on the redirect.
     expect(callback.headers.getSetCookie().some((cookie) => cookie.includes('session_token'))).toBe(false);
+    expect(callback.headers.get('set-auth-token')).toBeNull();
 
     const token = location.searchParams.get('token') ?? '';
     const result = await verify(token);
     expect(result.errors).toBeUndefined();
     const session = (result.data as Verified).verifyOneTimeToken;
     expect(await sessionUserId(session.token)).toBe(session.userId);
-    expect(await nameOf(session.userId)).toBe('Ada');
+    // The first account better-auth creates is the admin, by OIDC as by a link.
+    expect(await userRow(session.userId)).toEqual({ name: 'Ada', isAdmin: true });
 
     // Spent, and a spent token is bad input, not a signed-out session.
     const again = await createClient(db, null, { auth }).expectError(VERIFY, { token });
     expect(again.code).toBe(ErrorCode.BadUserInput);
   });
 
-  it('signs an existing account in by the address the provider vouches for', async () => {
-    const existing = await createUser(db, 'ada@example.com');
+  it("finishes on the app's own origin when it is not the server's, as in development", async () => {
+    await startApp({ pageUrl: DEV_APP_URL });
     const { location } = await signIn();
+    expect(location.origin + location.pathname).toBe(`${DEV_APP_URL}/auth/sso`);
     const result = await verify(location.searchParams.get('token') ?? '');
-    expect((result.data as Verified).verifyOneTimeToken.userId).toBe(existing);
+    expect(result.errors).toBeUndefined();
   });
 
-  it('names a new account from the username when there is no name', async () => {
-    provider.profile = { sub: 'u2', email: 'bob@example.com', preferred_username: 'bob' };
-    const { location } = await signIn();
-    const result = await verify(location.searchParams.get('token') ?? '');
-    expect(await nameOf((result.data as Verified).verifyOneTimeToken.userId)).toBe('bob');
+  it('signs an existing account in by the address the provider vouches for', async () => {
+    await startApp();
+    const existing = await createUser(db, 'ada@example.com');
+    expect(await signInAs()).toBe(existing);
+  });
+
+  it('names a new account from preferred_username when the provider sends no name', async () => {
+    await startApp();
+    provider.profile = { sub: 'u2', email: 'bob@example.com', preferred_username: 'bobby' };
+    expect((await userRow(await signInAs()))?.name).toBe('bobby');
+  });
+
+  it("names a new account from the address's local part when the provider sends neither", async () => {
+    await startApp();
+    provider.profile = { sub: 'u2', email: 'bob@example.com' };
+    expect((await userRow(await signInAs()))?.name).toBe('bob');
   });
 
   it('sends a user with no address back to the login page', async () => {
+    await startApp();
     provider.profile = { sub: 'u3', name: 'No Mail' };
     const { location } = await signIn();
     expect(location.pathname).toBe('/login');
@@ -317,26 +254,42 @@ describe('OIDC sign-in', () => {
   });
 
   it('refuses a callback whose state does not match', async () => {
+    await startApp();
     const { location } = await signIn((back) => back.searchParams.set('state', 'forged'));
     expect(location.pathname).toBe('/login');
     expect(location.searchParams.get('error')).toBeTruthy();
     expect(location.searchParams.get('token')).toBeNull();
   });
+
+  it('sends a button for a provider that is gone back to the login page, saying so', async () => {
+    await startApp();
+    const start = await fetch(ssoSignInUrl('nobody'), { redirect: 'manual' });
+    expect(start.status).toBe(HttpStatus.Found);
+    const location = new URL(start.headers.get('location') ?? '');
+    expect(location.origin + location.pathname).toBe(`${appUrl}/login`);
+    expect(location.searchParams.get('error')).toBe(SsoError.Off);
+  });
 });
 
-describe('authConfig.sso', () => {
-  it('is null without a provider', async () => {
-    vi.stubEnv('OIDC_ISSUER', '');
-    vi.stubEnv('OIDC_CLIENT_ID', '');
-    const data = await createClient(db, null).expectOk(CONFIG);
-    expect(data.authConfig.sso).toBeNull();
+describe('authConfig.ssoProviders', () => {
+  it('names the environment provider and where to start', async () => {
+    await startApp();
+    const data = await createClient(db, null, { auth }).expectOk(CONFIG);
+    expect(data.authConfig.ssoProviders).toEqual([
+      { providerId: OIDC_PROVIDER_ID, name: 'heautou', signInUrl: ssoSignInUrl(OIDC_PROVIDER_ID) },
+    ]);
   });
 
-  it('names the provider and where to start', async () => {
-    vi.stubEnv('OIDC_ISSUER', provider.issuer);
-    vi.stubEnv('OIDC_CLIENT_ID', CLIENT_ID);
-    vi.stubEnv('OIDC_NAME', 'heautou');
-    const data = await createClient(db, null).expectOk(CONFIG);
-    expect(data.authConfig.sso).toEqual({ name: 'heautou', signInUrl: `${appUrl}${SSO_START_PATH}` });
+  it('forgets an environment provider that was unset since the last boot', async () => {
+    await startApp();
+    await createClient(db, null, { auth }).expectOk(CONFIG);
+    expect(await db.select().from(dbSchema.ssoProviders)).toHaveLength(1);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+
+    // The next boot, with OIDC_ISSUER gone.
+    await startApp({ pinned: null });
+    const data = await createClient(db, null, { auth }).expectOk(CONFIG);
+    expect(data.authConfig.ssoProviders).toEqual([]);
+    expect(await db.select().from(dbSchema.ssoProviders)).toEqual([]);
   });
 });

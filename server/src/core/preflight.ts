@@ -58,6 +58,13 @@ const hasClientId = oidcClientId !== '';
 if (hasIssuer !== hasClientId) {
   fatal('OIDC_ISSUER and OIDC_CLIENT_ID go together: set both to sign in with an OIDC provider, or neither.');
 }
+// @better-auth/sso signs in only as a confidential client, so a public client (PKCE alone) cannot sign anyone in.
+const hasClientSecret = (process.env.OIDC_CLIENT_SECRET ?? '').trim() !== '';
+if (hasIssuer && hasClientSecret === false) {
+  fatal(
+    'OIDC_ISSUER needs OIDC_CLIENT_SECRET: sign-in through a provider needs a client secret, and public clients are no longer supported. Register Ephemeris at the provider as a confidential client and set its secret.',
+  );
+}
 if (hasIssuer && URL.canParse(oidcIssuer) === false) {
   fatal(`OIDC_ISSUER is not a URL: ${oidcIssuer}`);
 }

@@ -7,10 +7,8 @@ import { pushSchema } from 'drizzle-kit/api-postgres';
 import { getTableName, is, sql, Table } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { type ExecutionResult, type GraphQLSchema, graphql } from 'graphql';
-import { type AuthHost, fixedAuthHost } from '../auth/auth-host.ts';
-import { type Auth, createAuth, type MagicLink } from '../auth/better-auth.ts';
+import { type Auth, type AuthOptions, createAuth, type MagicLink } from '../auth/better-auth.ts';
 import { createRateLimiter, type RateLimiter } from '../auth/rate-limit.ts';
-import type { OidcConfig } from '../core/config.ts';
 import type { Context } from '../core/context.ts';
 import { createSchema } from '../graphql/build-schema.ts';
 
@@ -78,18 +76,22 @@ export async function createUser(db: TestDb, email: string): Promise<string> {
   return user.id as string;
 }
 
+/** What a test may change about its auth instance. */
+export type TestAuthOptions = Pick<AuthOptions, 'pinned' | 'startedAt'>;
+
 /**
  * Builds the real better-auth over a test database, with sign-in links captured where production would log them.
  *
  * @param db - The test database.
- * @param [oidc] - An OIDC provider to sign in with. None by default, whatever the environment says.
+ * @param [options] - The environment's provider, which is left out (never touched) unless given, and when the server
+ *   started, which opens the setup window. Every instance over one database must agree on `pinned`.
  * @returns The auth instance, and the links it was asked to deliver, oldest first.
  */
-export function createTestAuth(db: TestDb, oidc: OidcConfig | null = null): { auth: Auth; links: MagicLink[] } {
+export function createTestAuth(db: TestDb, options: TestAuthOptions = {}): { auth: Auth; links: MagicLink[] } {
   const links: MagicLink[] = [];
   const auth = createAuth(db, {
+    ...options,
     secret: TEST_SECRET,
-    oidc,
     sendMagicLink: async (link) => {
       links.push(link);
     },
@@ -142,12 +144,6 @@ export interface ClientDeps {
    * @defaultValue One per database that captures its links and shows them to nobody.
    */
   auth?: Auth;
-  /**
-   * Pass one to see pairing rebuild it.
-   *
-   * @defaultValue A host that always hands out `auth`.
-   */
-  authHost?: AuthHost;
   /** The request's headers, for a field that reads the session itself (signing out). The default is none. */
   headers?: Headers;
   /** The sign-in throttle. Pass one with a small budget to reach the limit quickly. */
@@ -171,11 +167,10 @@ export function createClient(db: TestDb, userId: string | null, deps: ClientDeps
   if (deps.auth === undefined) {
     auths.set(db, auth);
   }
-  const { authHost = fixedAuthHost(auth), headers = new Headers(), limiter = createRateLimiter(), ip = TEST_IP } = deps;
+  const { headers = new Headers(), limiter = createRateLimiter(), ip = TEST_IP } = deps;
 
   const run = async (query: string, variables?: Record<string, unknown>) => {
-    // Per run, as the handler does per request: a pairing may have rebuilt it since the last one.
-    const contextValue: Context = { db, auth: authHost.current(), authHost, limiter, ip, headers, userId };
+    const contextValue: Context = { db, auth, limiter, ip, headers, userId };
     return graphql({ schema, source: query, contextValue, variableValues: variables });
   };
 
